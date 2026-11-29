@@ -419,6 +419,18 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
       <div class="actions"><a class="btn" href="scripts/haggle-prefill.user.js">安裝</a></div>
     </article>
     <article class="tb-card">
+      <h3>許願池小幫手 <span class="ver">v1.0</span><span class="ver">更新 2026-11-27</span><span class="badge mid">自動填答</span></h3>
+      <p>許願池（Wishing Well）：進頁面自動填好捐 100 NP，願望自動選 CP 值最高的物品（itemdb 市價最高、稀有度 90 以下、不是 NC 物品）。候選名單是頁面下方最近實現的願望加上內建熱門清單，右下角面板依市價排好，點「選這個」可以換。面板顯示今天第幾次（上限 7 次），許滿就不再填，送出後頁面有「回許願池許下一個願」按鈕。</p>
+      <p class="note">只會填好，「Make a Wish」要自己按。第一次用前，先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 通過驗證。</p>
+      <div class="actions"><a class="btn" href="scripts/wishing-well-helper.user.js">安裝</a></div>
+    </article>
+    <article class="tb-card">
+      <h3>商店自動定價 <span class="ver">v1.0</span><span class="ver">更新 2026-11-29</span><span class="badge mid">半自動</span></h3>
+      <p>自己的商店頁（Shop Stock）上方多一個定價面板：每件商品查商店精靈最低價再便宜 1 NP（可改成少幾 NP 或幾 %），自己的商店不算。參考 Karla's Auto Shop Pricer 重寫的中文版，另外加了：itemdb 市價低於門檻（預設 1,000）的便宜貨直接用 itemdb 價、不浪費精靈次數；同物品 30 分鐘內用快取；精靈沒人賣或只看到一兩家亂標高價（像 999,999）就改用 itemdb 價；新價格比原價或 itemdb 低一半以上先擋下來，表格按「照填」才填；被鎖會倒數後自動繼續。</p>
+      <p class="note">預設只把價格填進格子（變綠色），Update 自己按；勾「自動按 Update」才會送出，「整間店」多頁模式也要勾它。查精靈太頻繁會被暫時鎖，每件預設查 3 次。第一次用前先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 通過驗證。</p>
+      <div class="actions"><a class="btn" href="scripts/shop-auto-pricer.user.js">安裝</a></div>
+    </article>
+    <article class="tb-card">
       <h3>超神奇商店精靈 <span class="ver">v1.3</span><span class="ver">更新 2026-11-15</span><span class="badge mid">半自動</span></h3>
       <p>近似 Super Shop Wizard：進商店精靈頁面預設只有右側一顆魔法帽圖示（圓外框，大小和左右位置跟寶藏箱一樣，在它正上方），需要時點開面板，再點收起；對同一個物品連續查幾輪（預設 8 輪、每輪間隔 2～3 秒），把看到的賣家合併、依價格排序，低於基準 80% 標「偏低」、低於 50% 標「很低」。基準可填你自己的參考價，沒填就用中位數。</p>
       <p class="note">不會自動購買，點「開店」自己確認再買。等於幫你多按幾次 Resubmit，輪數太多或太頻繁可能被伺服器拒絕，建議 8 輪以內。</p>

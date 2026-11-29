@@ -9,6 +9,8 @@ https://daqingjuan.github.io/neopets/scripts/
 |---|---|---|---|
 | NPC 商店行情標籤 | NPC 商店、拍賣場、交易站等頁面，在物品圖片左上角顯示 itemdb 市價（v1.7 起也支援索禮任務頁，v1.8 加入女巫塔，v1.9 加入太空船 Coincidence，v2.0 標示好賣／普通／難賣，v2.4～2.6 NPC 商店左下角列出利潤 ≥ 1 萬的商品，5 萬以上紅色標「很可以買」，附查價／商店精靈連結和「去買」按鈕） | 2026-11-26 | [npc-price-tag.user.js](https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js) |
 | 議價自動填價 | NPC 商店議價頁自動填好出價：店主開價抹掉十位數跟個位數（87,333 → 87,300），不送出、不碰驗證 | 2026-11-26 | [haggle-prefill.user.js](https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js) |
+| 許願池小幫手 | 許願池自動填好捐 100 NP ＋ itemdb 市價最高（稀有度 90 以下）的願望，顯示今天第幾次（上限 7 次），送出由你按 | 2026-11-27 | [wishing-well-helper.user.js](https://daqingjuan.github.io/neopets/scripts/wishing-well-helper.user.js) |
+| 商店自動定價 | 自己的商店頁一鍵定價：商店精靈最低價再便宜一點，便宜貨直接用 itemdb 價，砍價超過一半先擋下來；預設只填不送出（參考 Karla's Auto Shop Pricer 重寫） | 2026-11-29 | [shop-auto-pricer.user.js](https://daqingjuan.github.io/neopets/scripts/shop-auto-pricer.user.js) |
 | 超神奇商店精靈 | 商店精靈多查幾輪，合併賣家依價格排序並標出相對低價（不自動購買） | 2026-11-15 | [super-shop-wizard.user.js](https://daqingjuan.github.io/neopets/scripts/super-shop-wizard.user.js) |
 | 每日謎題自動答 | Community Central 每日謎題：自動讀 Jellyneo 答案、核對題目後選好送出 | 2026-11-15 | [daily-puzzle-autoanswer.user.js](https://daqingjuan.github.io/neopets/scripts/daily-puzzle-autoanswer.user.js) |
 | 獎盃攻略 | 獎盃頁列出每個獎盃拿到沒、中文取得條件、去玩／高分榜／攻略連結 | 2026-11-13 | [trophy-guide.user.js](https://daqingjuan.github.io/neopets/scripts/trophy-guide.user.js) |
