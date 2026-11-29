@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.4
+// @version      1.5
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -18,6 +18,7 @@
 // - 規則：比市價 低／高 幾 NP 或幾 %；可全部品項同一設定，或依種類（食品、服飾、書籍、戰鬥…）分開設、勾要不要定
 // - 防呆：新價格比 itemdb 價或你原本的價格低一半以上，先不填，列成黃色讓你按「照填」
 // - 黃色列有「精靈查 8 次」：查商店精靈 8 次列出最低幾家，核對後可以按「用精靈價」改用精靈最低價套同一個規則
+// - v1.5：精靈查完下面多一個「自己定價」輸入格，打數字按填入（或 Enter）就填進那件商品的價格欄
 // - v1.4：進商店頁發現沒標價（0 NP）的新上架商品，自動照目前規則填好價格（只填不送出），也有「只定沒標價的」按鈕
 // - 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動按 Update」才會幫你按，整間店多頁模式也要勾這個
 // 第一次用前，先在同一個 Chrome 打開 https://itemdb.com.br 一次（通過驗證）。
@@ -207,6 +208,9 @@
     .sap .force:disabled { opacity: .6; cursor: default; }
     .sap tr.wzres td { background: #fffaf0; font-size: 12px; }
     .sap tr.wzres ol { margin: 2px 0 4px 18px; padding: 0; }
+    .sap tr.wzres .own { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .sap tr.wzres .own input { width: 110px; padding: 3px 6px; border: 2px solid #a66d00; border-radius: 5px; font-size: 13px; }
+    .sap tr.wzres .own .ok { color: #1f7a3a; font-weight: 700; }
     .sap .hint { color: #666; font-size: 11.5px; }
     .sap .grp table td { vertical-align: middle; }
     .sap .grp tr.none { opacity: .45; }
@@ -218,7 +222,7 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.4</h3>
+    <h3>🏷️ 商店自動定價 1.5</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
@@ -400,7 +404,24 @@
       };
       td.appendChild(b);
     }
+    // 自己打價格：輸入數字按「填入」或 Enter，直接填進這件商品的價格欄
+    const own = document.createElement("div");
+    own.className = "own";
+    own.innerHTML = `自己定價：<input type="text" inputmode="numeric" placeholder="輸入價格"> NP <button type="button" class="force">填入</button> <span class="ok"></span>`;
+    const inp = own.querySelector("input"), okEl = own.querySelector(".ok");
+    const fillOwn = () => {
+      const v = Math.min(MAX_PRICE, num(inp.value));
+      if (!v) { okEl.textContent = "請輸入數字"; return; }
+      const el = fieldEl(x.field);
+      if (!el) { okEl.textContent = "找不到這件商品的價格欄"; return; }
+      setInput(el, v); el.classList.add("sap-filled");
+      okEl.textContent = `✓ 已填 ${fmt(v)}，記得按 Update`;
+    };
+    own.querySelector("button").onclick = fillOwn;
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fillOwn(); } });
+    td.appendChild(own);
     tr.after(row);
+    inp.focus();
   }
 
   // ---------- 主流程 ----------
