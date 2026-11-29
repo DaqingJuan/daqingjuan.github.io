@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.2
+// @version      1.3
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -16,7 +16,8 @@
 // 商店自動定價
 // - 市價＝itemdb 價（不查商店精靈，不會被鎖，30 件幾秒跑完）
 // - 規則：比市價 低／高 幾 NP 或幾 %；可全部品項同一設定，或依種類（食品、服飾、書籍、戰鬥…）分開設、勾要不要定
-// - 防呆：新價格比你原本的價格低一半以上，先不填，列在表格讓你按「照填」
+// - 防呆：新價格比 itemdb 價或你原本的價格低一半以上，先不填，列成黃色讓你按「照填」
+// - 黃色列有「精靈查 8 次」：查商店精靈 8 次列出最低幾家，核對後可以按「用精靈價」改用精靈最低價套同一個規則
 // - 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動按 Update」才會幫你按，整間店多頁模式也要勾這個
 // 第一次用前，先在同一個 Chrome 打開 https://itemdb.com.br 一次（通過驗證）。
 
@@ -123,6 +124,50 @@
   }
 
   class StopRun extends Error {}
+
+  // ---------- 商店精靈（只在黃色列按「精靈查 8 次」時才用）----------
+  const WZ_ROUNDS = 8;
+  const me = (() => {
+    const m = [...document.scripts].map((x) => x.textContent).join("\n").match(/appInsightsUserName\s*=\s*['"]([^'"]+)/);
+    if (m) return m[1].toLowerCase();
+    const w = document.querySelector(".nav-profile-dropdown-text");
+    const m2 = w && w.textContent.match(/Welcome,\s*(\S+)/i);
+    return m2 ? m2[1].toLowerCase() : "";
+  })();
+  async function wizardOnce(name) {
+    const r = await fetch("/np-templates/ajax/wizard.php", {
+      method: "POST", credentials: "same-origin", referrer: "https://www.neopets.com/shops/wizard.phtml",
+      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest" },
+      body: new URLSearchParams({ type: "process_wizard", feedset: "0", shopwizard: name, table: "shop", criteria: "exact", min_price: "0", max_price: String(MAX_PRICE) }),
+    });
+    const text = await r.text();
+    const doc = new DOMParser().parseFromString(text, "text/html");
+    if (doc.querySelector(".wizard-faeriequest__2020")) return { err: "有仙子任務擋住商店精靈，先完成或放棄任務" };
+    if (/too many searches/i.test(text)) {
+      const m = (doc.body?.innerText || "").match(/in about (\d+) minutes?/i);
+      return { err: `商店精靈暫時被鎖${m ? `，約 ${m[1]} 分鐘後再試` : ""}` };
+    }
+    const sellers = [];
+    doc.querySelectorAll(".wizard-results-grid li:not(.wizard-results-grid-header)").forEach((li) => {
+      const a = li.querySelector("a");
+      const price = num(li.querySelector(".wizard-results-price")?.textContent);
+      if (a && price) sellers.push({ owner: a.textContent.trim(), link: a.getAttribute("href") || "", price, stock: num(li.querySelector("p")?.textContent) || 1 });
+    });
+    return { sellers };
+  }
+  // 查 8 次、合併賣家（排除自己），由便宜到貴
+  async function wizardCheck(name, onRound) {
+    const seen = new Map();
+    let err = "";
+    for (let i = 1; i <= WZ_ROUNDS; i++) {
+      onRound(i);
+      const res = await wizardOnce(name);
+      if (res.err) { err = res.err; break; }
+      res.sellers.forEach((x) => { if (x.owner.toLowerCase() !== me && !seen.has(x.owner)) seen.set(x.owner, x); });
+      if (i < WZ_ROUNDS) await sleep(rand(1800, 3200));
+    }
+    return { sellers: [...seen.values()].sort((a, b) => a.price - b.price), err };
+  }
   let stopping = false;
 
 
@@ -153,7 +198,10 @@
     .sap td.n { text-align: right; white-space: nowrap; }
     .sap .warn { background: #fff3d6; }
     .sap .src { color: #777; font-size: 11px; }
-    .sap .force { border: 1px solid #c98a12; background: #fff; color: #a66d00; border-radius: 5px; cursor: pointer; font-size: 11px; }
+    .sap .force { border: 1px solid #c98a12 !important; background: #fff !important; color: #a66d00 !important; border-radius: 5px !important; padding: 1px 6px !important; cursor: pointer; font-size: 11px !important; line-height: 1.4 !important; }
+    .sap .force:disabled { opacity: .6; cursor: default; }
+    .sap tr.wzres td { background: #fffaf0; font-size: 12px; }
+    .sap tr.wzres ol { margin: 2px 0 4px 18px; padding: 0; }
     .sap .hint { color: #666; font-size: 11.5px; }
     .sap .grp table td { vertical-align: middle; }
     .sap .grp tr.none { opacity: .45; }
@@ -165,7 +213,7 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.2</h3>
+    <h3>🏷️ 商店自動定價 1.3</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
@@ -176,7 +224,7 @@
     </div>
     <div class="grp"></div>
     <div class="rowz">
-      <label><input type="checkbox" data-k="guard">比原價低一半以上先問我</label>
+      <label><input type="checkbox" data-k="guard">比 itemdb 或原價低一半以上先問我</label>
       <label><input type="checkbox" data-k="autoSubmit">自動按 Update</label>
     </div>
     <button type="button" class="go">開始定價</button>
@@ -277,8 +325,64 @@
         src.appendChild(b);
       }
       t.appendChild(tr);
+      if (x.warn && x.field) {
+        const w = document.createElement("button");
+        w.type = "button"; w.className = "force"; w.textContent = `精靈查 ${WZ_ROUNDS} 次`;
+        w.onclick = () => wizardRow(x, tr, w);
+        src.appendChild(document.createTextNode(" "));
+        src.appendChild(w);
+        if (x.wz) showWizard(x, tr);
+      }
     }
     outEl.replaceChildren(t);
+  }
+
+  async function wizardRow(x, tr, btn) {
+    btn.disabled = true;
+    const res = await wizardCheck(x.name, (i) => (btn.textContent = `查詢中 ${i}/${WZ_ROUNDS}…`));
+    btn.textContent = `精靈查 ${WZ_ROUNDS} 次`;
+    btn.disabled = false;
+    x.wz = res;
+    showWizard(x, tr);
+  }
+  // 在那一列下面列出精靈結果，和 itemdb、原價比較
+  function showWizard(x, tr) {
+    if (tr.nextSibling && tr.nextSibling.classList?.contains("wzres")) tr.nextSibling.remove();
+    const { sellers, err } = x.wz;
+    const row = document.createElement("tr");
+    row.className = "wzres";
+    const td = document.createElement("td");
+    td.colSpan = 4;
+    row.appendChild(td);
+    const head = document.createElement("div");
+    if (!sellers.length) {
+      head.textContent = err ? `商店精靈：${err}` : `商店精靈查 ${WZ_ROUNDS} 次都沒人賣。`;
+      td.appendChild(head);
+    } else {
+      const low = sellers[0].price;
+      const cmp = (v, label) => v ? `，${label} ${fmt(v)}（精靈最低是它的 ${Math.round(low / v * 100)}%）` : "";
+      head.textContent = `商店精靈最低 ${fmt(low)}（共 ${sellers.length} 家）` + cmp(x.ref, "itemdb") + cmp(x.before, "你原價") + (err ? `　※ ${err}，只查到一部分` : "");
+      td.appendChild(head);
+      const ol = document.createElement("ol");
+      sellers.slice(0, 5).forEach((sv) => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = sv.link; a.target = "_blank"; a.rel = "noopener"; a.textContent = sv.owner;
+        li.append(`${fmt(sv.price)} NP　`, a, `（${sv.stock} 個）`);
+        ol.appendChild(li);
+      });
+      td.appendChild(ol);
+      const v = target(low, x.rule);
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "force";
+      b.textContent = `用精靈價：精靈最低 ${fmt(low)} ${ruleText(x.rule)} → 填 ${fmt(v)}`;
+      b.onclick = () => {
+        const el = fieldEl(x.field);
+        if (el) { setInput(el, v); el.classList.add("sap-filled"); b.textContent = `已填 ${fmt(v)}`; b.disabled = true; }
+      };
+      td.appendChild(b);
+    }
+    tr.after(row);
   }
 
   // ---------- 主流程 ----------
@@ -297,16 +401,16 @@
       const hit = idb.get(norm(row.name));
       const ref = hit ? hit.price : 0;
       const rule = ruleFor(c, row.type);
-      const entry = { name: row.name, before: row.current, after: 0, note: "", field: row.field, link: hit && hit.slug ? `https://itemdb.com.br/item/${hit.slug}` : "" };
+      const entry = { name: row.name, before: row.current, after: 0, note: "", field: row.field, ref, rule, link: hit && hit.slug ? `https://itemdb.com.br/item/${hit.slug}` : "" };
       if (!ref) {
         entry.note = "itemdb 沒有價格，跳過";
       } else {
         entry.after = target(ref, rule);
         entry.note = `itemdb ${fmt(ref)}　→ ${c.perGroup ? groupName(groupOf(row.type)) + " " : ""}${ruleText(rule)}`;
-        const tooLow = row.current && entry.after < row.current * 0.5;
+        const tooLow = entry.after < ref * 0.5 || (row.current && entry.after < row.current * 0.5);
         if (c.guard && tooLow) {
           entry.warn = true;
-          entry.note += "　⚠ 比原價低一半以上，沒填";
+          entry.note += entry.after < ref * 0.5 ? "　⚠ 比 itemdb 低一半以上，沒填" : "　⚠ 比原價低一半以上，沒填";
         } else if (entry.after !== row.current) {
           const el = fieldEl(row.field);
           if (el) { setInput(el, entry.after); el.classList.add("sap-filled"); filled++; }
@@ -360,7 +464,7 @@
       const changed = run.log.filter((x) => x.after && !x.warn && x.after !== x.before).length;
       const warned = run.log.filter((x) => x.warn).length;
       if (!run.log.length) { status("沒有符合的品項：檢查「範圍」（只定沒標價的？）或種類有沒有勾。", true); return; }
-      status(`完成：改了 ${changed} 件${warned ? `，${warned} 件比原價低一半以上先沒填（黃色列）` : ""}` +
+      status(`完成：改了 ${changed} 件${warned ? `，${warned} 件降價超過一半先沒填（黃色列，可按「精靈查 ${WZ_ROUNDS} 次」核對）` : ""}` +
         (run.cfg.autoSubmit ? "，已送出。" : "，綠色格子確認後按 Update。"));
     } catch (e) {
       GM_setValue(RUN_KEY, "");
