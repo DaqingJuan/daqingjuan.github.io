@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.3.1
+// @version      1.4
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -18,6 +18,7 @@
 // - 規則：比市價 低／高 幾 NP 或幾 %；可全部品項同一設定，或依種類（食品、服飾、書籍、戰鬥…）分開設、勾要不要定
 // - 防呆：新價格比 itemdb 價或你原本的價格低一半以上，先不填，列成黃色讓你按「照填」
 // - 黃色列有「精靈查 8 次」：查商店精靈 8 次列出最低幾家，核對後可以按「用精靈價」改用精靈最低價套同一個規則
+// - v1.4：進商店頁發現沒標價（0 NP）的新上架商品，自動照目前規則填好價格（只填不送出），也有「只定沒標價的」按鈕
 // - 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動按 Update」才會幫你按，整間店多頁模式也要勾這個
 // 第一次用前，先在同一個 Chrome 打開 https://itemdb.com.br 一次（通過驗證）。
 
@@ -39,6 +40,7 @@
     groups: {},          // 每個種類自己的設定 { food: { on, dir, amt, unit }, ... }
     guard: true,         // 比原價低一半以上先擋下來
     autoSubmit: false,
+    autoUnpriced: true,  // 進頁面發現沒標價的商品，自動填好（不送出）
   };
   const cfg = (() => { try { return { ...DEFAULTS, ...JSON.parse(GM_getValue(CFG_KEY, "{}")) }; } catch { return { ...DEFAULTS }; } })();
   const saveCfg = () => GM_setValue(CFG_KEY, JSON.stringify(cfg));
@@ -190,6 +192,7 @@
     .sap select { padding: 1px 2px; }
     .sap .go { margin-top: 6px; padding: 6px 18px !important; border: 0 !important; border-radius: 8px !important; background: #0d8a7a !important; color: #fff !important; font: 700 14px sans-serif; cursor: pointer; }
     .sap .go.stop { background: #c0392b !important; }
+    .sap .go2 { margin-left: 6px; background: #fff !important; color: #0d6b5f !important; border: 2px solid #0d8a7a !important; }
     .sap .st { margin-top: 6px; font-weight: 700; color: #0d6b5f; min-height: 1.4em; }
     .sap .st.err { color: #c0392b; }
     .sap table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; background: #fff; }
@@ -215,7 +218,7 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.3.1</h3>
+    <h3>🏷️ 商店自動定價 1.4</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
@@ -228,8 +231,10 @@
     <div class="rowz">
       <label><input type="checkbox" data-k="guard">比 itemdb 或原價低一半以上先問我</label>
       <label><input type="checkbox" data-k="autoSubmit">自動按 Update</label>
+      <label><input type="checkbox" data-k="autoUnpriced">進頁面自動填沒標價的</label>
     </div>
     <button type="button" class="go">開始定價</button>
+    <button type="button" class="go go2">只定沒標價的</button>
     <div class="st"></div>
     <div class="out"></div>
     <div class="hint">市價用 itemdb，不查商店精靈。第一次用前先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 一次。</div>`;
@@ -287,8 +292,19 @@
     if (cfg.perGroup) renderGroups();
   }
   pgSel.addEventListener("change", () => { cfg.perGroup = pgSel.value === "1"; saveCfg(); syncMode(); });
-  // 列表是頁面之後才畫出來的，等它出現再更新種類表
-  (async () => { for (let t = 0; t < 50 && !readRows().length; t++) await sleep(200); syncMode(); })();
+  // 只定沒標價的：不管「範圍」設定，也不換頁、不自動送出
+  const UNPRICED_ONLY = { scope: "unpriced", whole: false, autoSubmit: false };
+  let resuming = false;
+  let running = false;
+  // 列表是頁面之後才畫出來的，等它出現再更新種類表；有沒標價的新商品就自動填好
+  (async () => {
+    await sleep(300); // 讓下面的程式先跑完（running 等變數要先宣告好）
+    for (let t = 0; t < 50 && !readRows().length; t++) await sleep(200);
+    syncMode();
+    if (resuming || !cfg.autoUnpriced || running) return;
+    const n = readRows().filter((r) => r.current === 0 && ruleFor(cfg, r.type).on).length;
+    if (n) { status(`發現 ${n} 件沒標價的商品，自動填價中…`); start(null, UNPRICED_ONLY, true); }
+  })();
 
   box.querySelectorAll("[data-k]").forEach((el) => {
     const k = el.dataset.k;
@@ -437,11 +453,13 @@
   const pageLim = () => Number(new URLSearchParams(location.search).get("lim")) || 30;
   const hasNext = () => !!document.querySelector("a.mkt-pagination-next");
 
-  async function start(resume) {
+  async function start(resume, override, auto) {
+    if (running) return;
+    running = true;
     stopping = false;
     goBtn.textContent = "停止";
     goBtn.classList.add("stop");
-    const run = resume || { cfg: { ...cfg }, log: [], t: Date.now() };
+    const run = resume || { cfg: { ...cfg, ...(override || {}) }, log: [], t: Date.now(), auto: !!auto };
     renderTable(run.log);
     try {
       // 等商店列表載入（頁面是 Vue 畫的）
@@ -466,7 +484,7 @@
       const changed = run.log.filter((x) => x.after && !x.warn && x.after !== x.before).length;
       const warned = run.log.filter((x) => x.warn).length;
       if (!run.log.length) { status("沒有符合的品項：檢查「範圍」（只定沒標價的？）或種類有沒有勾。", true); return; }
-      status(`完成：改了 ${changed} 件${warned ? `，${warned} 件降價超過一半先沒填（黃色列，可按「精靈查 ${WZ_ROUNDS} 次」核對）` : ""}` +
+      status(`${run.auto ? "沒標價的新商品已自動填好" : "完成"}：改了 ${changed} 件${warned ? `，${warned} 件降價超過一半先沒填（黃色列，可按「精靈查 ${WZ_ROUNDS} 次」核對）` : ""}` +
         (run.cfg.autoSubmit ? "，已送出。" : "，綠色格子確認後按 Update。"));
     } catch (e) {
       GM_setValue(RUN_KEY, "");
@@ -476,6 +494,7 @@
       goBtn.textContent = "開始定價";
       goBtn.classList.remove("stop");
       stopping = false;
+      running = false;
     }
   }
 
@@ -483,14 +502,16 @@
     if (goBtn.classList.contains("stop")) { stopping = true; status("停止中…"); return; }
     start(null);
   });
+  box.querySelector(".go2").addEventListener("click", () => start(null, UNPRICED_ONLY));
 
   // 整間店模式：換頁後接著跑（20 分鐘內、而且是預定的那一頁）
   try {
     const saved = JSON.parse(GM_getValue(RUN_KEY, "") || "null");
     if (saved && Date.now() - saved.t < 20 * 60000) {
-      if (pageLim() === saved.next) { status("接著定下一頁…"); start(saved); }
+      if (pageLim() === saved.next) { resuming = true; status("接著定下一頁…"); start(saved); }
       else if (/process_market/.test(document.referrer) || pageLim() === 30) {
         // 送出後被導回第一頁 → 跳到預定的下一頁
+        resuming = true;
         location.href = `/market.phtml?type=your&order_by=id&lim=${saved.next}`;
       }
     } else if (saved) GM_setValue(RUN_KEY, "");
