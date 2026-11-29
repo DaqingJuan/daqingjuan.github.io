@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.3
+// @version      1.3.1
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -198,7 +198,9 @@
     .sap td.n { text-align: right; white-space: nowrap; }
     .sap .warn { background: #fff3d6; }
     .sap .src { color: #777; font-size: 11px; }
-    .sap .force { border: 1px solid #c98a12 !important; background: #fff !important; color: #a66d00 !important; border-radius: 5px !important; padding: 1px 6px !important; cursor: pointer; font-size: 11px !important; line-height: 1.4 !important; }
+    .sap .force { border: 1px solid #8a5a00 !important; background: #a66d00 !important; color: #fff !important; -webkit-text-fill-color: #fff !important;
+      text-shadow: none !important; font-weight: 700 !important; border-radius: 5px !important; padding: 2px 8px !important; cursor: pointer; font-size: 12px !important; line-height: 1.4 !important; }
+    .sap .force:hover:not(:disabled) { background: #8a5a00 !important; }
     .sap .force:disabled { opacity: .6; cursor: default; }
     .sap tr.wzres td { background: #fffaf0; font-size: 12px; }
     .sap tr.wzres ol { margin: 2px 0 4px 18px; padding: 0; }
@@ -213,7 +215,7 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.3</h3>
+    <h3>🏷️ 商店自動定價 1.3.1</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
