@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.1
-// @description  自己的商店頁（Your Shop）一鍵定價：以市價（商店精靈最低價或 itemdb）為準，可以比市價低或高幾 NP／幾 %，全部品項同一設定或依種類（食品、服飾、書籍…）分開設。砍價太兇會先擋下來，預設只填好、不送出。
+// @version      1.2
+// @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -13,16 +13,12 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/shop-auto-pricer.user.js
 // ==/UserScript==
 //
-// 商店自動定價（參考 Karla's Auto Shop Pricer 的流程，全部重寫成中文版並加強）
-// 跟原版比多了：
-// - 便宜貨（itemdb 市價低於門檻）直接用 itemdb 價，不浪費商店精靈次數，比較不會被鎖
-// - 同一個物品 30 分鐘內查過就用快取，重跑不用重查
-// - 防呆：新價格比 itemdb 或你原本的價格低一半以上，先不填，列在表格讓你按「照填」
-// - 商店精靈沒人賣時，退回用 itemdb 價；只看到一兩家亂標高價（像 999,999）也改用 itemdb 價
-// - 正確抓到自己的帳號（原版可能抓到頁面上別人的名字），排除自己的商店
-// - 被鎖（too many searches）會倒數，時間到自動繼續；隨時可以停
-// v1.1：可依種類分開設定（食品類、服飾類、書籍類…），每類可以比市價低或高幾 NP／幾 %；市價來源可選商店精靈或只用 itemdb（最快）
-// 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動送出」才會幫你按，整間店多頁模式也要勾這個。
+// 商店自動定價
+// - 市價＝itemdb 價（不查商店精靈，不會被鎖，30 件幾秒跑完）
+// - 規則：比市價 低／高 幾 NP 或幾 %；可全部品項同一設定，或依種類（食品、服飾、書籍、戰鬥…）分開設、勾要不要定
+// - 防呆：新價格比你原本的價格低一半以上，先不填，列在表格讓你按「照填」
+// - 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動按 Update」才會幫你按，整間店多頁模式也要勾這個
+// 第一次用前，先在同一個 Chrome 打開 https://itemdb.com.br 一次（通過驗證）。
 
 (function () {
   "use strict";
@@ -33,20 +29,14 @@
   // ---------- 設定 ----------
   const CFG_KEY = "sap-config";
   const RUN_KEY = "sap-run";
-  const WZ_CACHE = "sap-wizard-cache";
-  const WZ_CACHE_MS = 30 * 60 * 1000;
   const MAX_PRICE = 999999;
   const DEFAULTS = {
     scope: "unpriced",   // unpriced：只定沒標價的；all：這頁全部
     whole: false,        // 整間店（多頁）
-    source: "wizard",    // wizard：商店精靈最低價（便宜貨用 itemdb）；itemdb：只用 itemdb 市價，不查精靈
     perGroup: false,     // false：全部品項同一設定；true：依種類分開設
     rule: { dir: "down", amt: 1, unit: "np" },   // 比市價 低(down)/高(up) 幾 NP(np)/%(pct)
     groups: {},          // 每個種類自己的設定 { food: { on, dir, amt, unit }, ... }
-    searches: 3,         // 每個物品查商店精靈幾次（每次看到的賣家不一樣）
-    cheapSkip: 1000,     // itemdb 市價低於這個就直接用 itemdb 價（0＝關掉）
-    outlier: true,       // 忽略明顯亂標的超低價
-    guard: true,         // 砍超過一半先擋下來
+    guard: true,         // 比原價低一半以上先擋下來
     autoSubmit: false,
   };
   const cfg = (() => { try { return { ...DEFAULTS, ...JSON.parse(GM_getValue(CFG_KEY, "{}")) }; } catch { return { ...DEFAULTS }; } })();
@@ -82,14 +72,6 @@
   const fmt = (n) => Number(n).toLocaleString("en-US");
   const norm = (s) => String(s).replace(/\s+/g, " ").trim().toLowerCase();
 
-  // 自己的帳號：用頁面右上角的「Welcome, xxx」或內建變數，不用第一個 userlookup 連結
-  const me = (() => {
-    const m = [...document.scripts].map((s) => s.textContent).join("\n").match(/appInsightsUserName\s*=\s*['"]([^'"]+)/);
-    if (m) return m[1].toLowerCase();
-    const w = document.querySelector(".nav-profile-dropdown-text");
-    const m2 = w && w.textContent.match(/Welcome,\s*(\S+)/i);
-    return m2 ? m2[1].toLowerCase() : "";
-  })();
 
   // ---------- 讀商店列表 ----------
   function readRows() {
@@ -135,88 +117,14 @@
     }
     for (const it of itemsOf(r.json)) {
       const v = it.price && typeof it.price === "object" ? it.price.value : it.price;
-      if (v) out.set(norm(it.name), Number(v));
+      if (v) out.set(norm(it.name), { price: Number(v), slug: it.slug || "" });
     }
     return { out, status: r.status };
   }
 
-  // ---------- 商店精靈 ----------
   class StopRun extends Error {}
   let stopping = false;
 
-  async function wizardOnce(name) {
-    const body = new URLSearchParams({
-      type: "process_wizard", feedset: "0", shopwizard: name, table: "shop",
-      criteria: "exact", min_price: "0", max_price: String(MAX_PRICE),
-    });
-    const r = await fetch("/np-templates/ajax/wizard.php", {
-      method: "POST", credentials: "same-origin", referrer: "https://www.neopets.com/shops/wizard.phtml",
-      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest" },
-      body,
-    });
-    const text = await r.text();
-    const doc = new DOMParser().parseFromString(text, "text/html");
-    if (doc.querySelector(".wizard-faeriequest__2020") || /faerie quest/i.test(doc.body?.innerText || "") && !doc.querySelector(".wizard-results-grid"))
-      return { quest: true };
-    if (/too many searches/i.test(text)) {
-      const m = (doc.body?.innerText || "").match(/in about (\d+) minutes?/i);
-      return { banMin: m ? Number(m[1]) : 5 };
-    }
-    const sellers = [];
-    doc.querySelectorAll(".wizard-results-grid li:not(.wizard-results-grid-header)").forEach((li) => {
-      const a = li.querySelector("a");
-      const price = num(li.querySelector(".wizard-results-price")?.textContent);
-      if (!a || !price) return;
-      sellers.push({ owner: a.textContent.trim(), link: a.getAttribute("href") || "", price, stock: num(li.querySelector("p")?.textContent) || 1 });
-    });
-    return { sellers };
-  }
-
-  async function waitBan(min) {
-    const until = Date.now() + (min + 1) * 60000;
-    while (Date.now() < until) {
-      if (stopping) throw new StopRun("已停止");
-      const s = Math.ceil((until - Date.now()) / 1000);
-      status(`商店精靈暫時被鎖，${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} 後自動繼續（可以按停止）`);
-      await sleep(1000);
-    }
-  }
-
-  const loadWz = () => { try { return JSON.parse(GM_getValue(WZ_CACHE, "{}")); } catch { return {}; } };
-  async function wizardSellers(name, onRound) {
-    const cache = loadWz();
-    const hit = cache[name];
-    if (hit && Date.now() - hit.t < WZ_CACHE_MS) return { sellers: hit.s, cached: true };
-    const seen = new Map();
-    for (let i = 0; i < cfg.searches; i++) {
-      if (stopping) throw new StopRun("已停止");
-      onRound(i + 1);
-      const res = await wizardOnce(name);
-      if (res.quest) throw new StopRun("有仙子任務擋住商店精靈，先完成或放棄任務再來");
-      if (res.banMin) { await waitBan(res.banMin); i--; continue; }
-      res.sellers.forEach((x) => { if (!seen.has(x.owner)) seen.set(x.owner, x); });
-      if (i < cfg.searches - 1) await sleep(rand(900, 1600));
-    }
-    const sellers = [...seen.values()].sort((a, b) => a.price - b.price);
-    // 只留 30 分鐘內的快取，順便清掉舊的
-    const fresh = {};
-    for (const [k, v] of Object.entries(cache)) if (Date.now() - v.t < WZ_CACHE_MS) fresh[k] = v;
-    fresh[name] = { s: sellers, t: Date.now() };
-    GM_setValue(WZ_CACHE, JSON.stringify(fresh));
-    return { sellers, cached: false };
-  }
-
-  // 最低價比後面幾家的平均低太多（< 75%），當成亂標的，丟掉
-  function dropOutliers(list) {
-    const a = [...list];
-    while (a.length >= 2) {
-      const next = a.slice(1, 5);
-      const avg = next.reduce((s, x) => s + x.price, 0) / next.length;
-      if (a[0].price >= avg * 0.75) break;
-      a.shift();
-    }
-    return a;
-  }
 
   function target(low, r) {
     const amt = Math.max(0, Number(r.amt) || 0);
@@ -257,32 +165,24 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.1</h3>
+    <h3>🏷️ 商店自動定價 1.2</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
     </div>
     <div class="rowz">
-      <span>市價來源：<select data-k="source"><option value="wizard">商店精靈最低價</option><option value="itemdb">只用 itemdb（最快，不查精靈）</option></select></span>
-      <span class="wz">每個物品查 <input type="number" data-k="searches" min="1" max="10" style="width:50px"> 次精靈</span>
-    </div>
-    <div class="rowz wz">
-      <span>itemdb 市價低於 <input type="number" data-k="cheapSkip" min="0" style="width:80px"> NP 就直接用 itemdb 價（0＝關）</span>
-    </div>
-    <div class="rowz">
       <span>品項：<select class="pg"><option value="0">全部品項同一設定</option><option value="1">依種類分開設定</option></select></span>
-      <span class="uni">比市價 ${ruleInputs("uni")}</span>
+      <span class="uni">比 itemdb 市價 ${ruleInputs("uni")}</span>
     </div>
     <div class="grp"></div>
     <div class="rowz">
-      <label><input type="checkbox" data-k="outlier">忽略亂標的超低價</label>
-      <label><input type="checkbox" data-k="guard">砍超過一半先問我</label>
+      <label><input type="checkbox" data-k="guard">比原價低一半以上先問我</label>
       <label><input type="checkbox" data-k="autoSubmit">自動按 Update</label>
     </div>
     <button type="button" class="go">開始定價</button>
     <div class="st"></div>
     <div class="out"></div>
-    <div class="hint">自己的商店（${me || "沒抓到帳號"}）不算進最低價。商店精靈結果 30 分鐘內會重複使用。</div>`;
+    <div class="hint">市價用 itemdb，不查商店精靈。第一次用前先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 一次。</div>`;
   app.parentNode.insertBefore(box, app);
   const stEl = box.querySelector(".st");
   const outEl = box.querySelector(".out");
@@ -313,7 +213,7 @@
     const count = {}, types = {};
     rows.forEach((r) => { const g = groupOf(r.type); count[g] = (count[g] || 0) + 1; (types[g] = types[g] || new Set()).add(r.type || "?"); });
     const t = document.createElement("table");
-    t.innerHTML = "<tr><th>定價</th><th>種類（這頁件數）</th><th>比市價</th></tr>";
+    t.innerHTML = "<tr><th>定價</th><th>種類（這頁件數）</th><th>比 itemdb 市價</th></tr>";
     for (const [k, label] of GROUPS) {
       if (!cfg.groups[k]) cfg.groups[k] = { on: !!count[k], ...cfg.rule };
       const tr = document.createElement("tr");
@@ -334,7 +234,6 @@
     pgSel.value = cfg.perGroup ? "1" : "0";
     box.querySelector(".uni").hidden = !!cfg.perGroup;
     grpEl.hidden = !cfg.perGroup;
-    box.querySelectorAll(".wz").forEach((el) => (el.hidden = cfg.source === "itemdb"));
     if (cfg.perGroup) renderGroups();
   }
   pgSel.addEventListener("change", () => { cfg.perGroup = pgSel.value === "1"; saveCfg(); syncMode(); });
@@ -346,9 +245,7 @@
     if (el.type === "checkbox") el.checked = !!cfg[k]; else el.value = cfg[k];
     el.addEventListener("change", () => {
       cfg[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) || 0 : el.value;
-      if (k === "searches") cfg[k] = Math.min(10, Math.max(1, cfg[k]));
       saveCfg();
-      if (k === "source") syncMode();
     });
   });
 
@@ -366,7 +263,7 @@
       src.firstChild.textContent = x.note;
       if (x.link) {
         const a = document.createElement("a");
-        a.href = x.link; a.target = "_blank"; a.rel = "noopener"; a.textContent = " 看店";
+        a.href = x.link; a.target = "_blank"; a.rel = "noopener"; a.textContent = " itemdb";
         src.appendChild(a);
       }
       if (x.warn && x.field && !x.forced) {
@@ -391,61 +288,33 @@
     if (!rows.length) { run.empty = (run.empty || 0) + 1; return 0; }
     status(`查 itemdb 市價（${rows.length} 件）…`);
     const { out: idb, status: st } = await itemdbPrices(rows);
-    if (st === 401 || st === 403) status("itemdb 要先驗證：開一次 itemdb.com.br 再重跑。這次只用商店精靈。", true);
+    if (st !== 200) throw new StopRun(st === 401 || st === 403
+      ? "itemdb 要先驗證：在同一個 Chrome 打開一次 itemdb.com.br，再重跑。"
+      : `itemdb 查不到（HTTP ${st || "連線失敗"}），稍後再試。`);
     let filled = 0;
-    for (let i = 0; i < rows.length; i++) {
+    for (const row of rows) {
       if (stopping) break;
-      const row = rows[i];
-      const head = `(${i + 1}/${rows.length}) ${row.name}`;
-      const ref = idb.get(norm(row.name)) || 0;
+      const hit = idb.get(norm(row.name));
+      const ref = hit ? hit.price : 0;
       const rule = ruleFor(c, row.type);
-      const entry = { name: row.name, before: row.current, after: 0, note: "", field: row.field };
-      let low = 0;
-      let usedWizard = false;
-      if (c.source === "itemdb") {
-        low = ref;
-        if (ref) entry.note = `itemdb 市價 ${fmt(ref)}`;
-      } else if (ref && c.cheapSkip > 0 && ref < c.cheapSkip) {
-        low = ref;
-        entry.note = `itemdb ${fmt(ref)}（便宜貨不查精靈）`;
+      const entry = { name: row.name, before: row.current, after: 0, note: "", field: row.field, link: hit && hit.slug ? `https://itemdb.com.br/item/${hit.slug}` : "" };
+      if (!ref) {
+        entry.note = "itemdb 沒有價格，跳過";
       } else {
-        status(head + "：查商店精靈…");
-        const { sellers, cached } = await wizardSellers(row.name, (k) => status(`${head}：商店精靈第 ${k}/${cfg.searches} 次`));
-        usedWizard = !cached;
-        let list = sellers.filter((s) => s.owner.toLowerCase() !== me);
-        if (c.outlier) list = dropOutliers(list);
-        if (list.length && ref && list.length < 3 && list[0].price > ref * 2) {
-          // 只看到一兩家而且比 itemdb 貴一倍以上，通常是亂標的高價（例如 999,999），改用 itemdb
-          low = ref;
-          entry.note = `精靈只看到 ${list.length} 家高價（${fmt(list[0].price)}），改用 itemdb ${fmt(ref)}`;
-        } else if (list.length) {
-          low = list[0].price;
-          entry.link = list[0].link;
-          entry.note = `精靈最低 ${fmt(low)}（${list[0].owner}，共 ${list.length} 家${cached ? "，快取" : ""}）`;
-        } else if (ref) {
-          low = ref;
-          entry.note = `精靈沒人賣，用 itemdb ${fmt(ref)}`;
-        }
-      }
-      if (!low) {
-        entry.note = c.source === "itemdb" ? "itemdb 查不到，跳過" : "精靈和 itemdb 都查不到，跳過";
-      } else {
-        entry.after = target(low, rule);
-        entry.note += `　→ ${c.perGroup ? groupName(groupOf(row.type)) + " " : ""}${ruleText(rule)}`;
-        const tooLow = (ref && entry.after < ref * 0.5) || (row.current && entry.after < row.current * 0.5);
+        entry.after = target(ref, rule);
+        entry.note = `itemdb ${fmt(ref)}　→ ${c.perGroup ? groupName(groupOf(row.type)) + " " : ""}${ruleText(rule)}`;
+        const tooLow = row.current && entry.after < row.current * 0.5;
         if (c.guard && tooLow) {
           entry.warn = true;
-          entry.note += "　⚠ 砍超過一半，沒填";
+          entry.note += "　⚠ 比原價低一半以上，沒填";
         } else if (entry.after !== row.current) {
-          if (ref && entry.after > ref * 2) entry.note += `（比 itemdb ${fmt(ref)} 高很多，可能 itemdb 過時）`;
           const el = fieldEl(row.field);
           if (el) { setInput(el, entry.after); el.classList.add("sap-filled"); filled++; }
         } else entry.note += "（價格不變）";
       }
       run.log.push(entry);
-      renderTable(run.log);
-      if (usedWizard && i < rows.length - 1 && !stopping) await sleep(rand(1200, 2400));
     }
+    renderTable(run.log);
     return filled;
   }
 
@@ -491,7 +360,7 @@
       const changed = run.log.filter((x) => x.after && !x.warn && x.after !== x.before).length;
       const warned = run.log.filter((x) => x.warn).length;
       if (!run.log.length) { status("沒有符合的品項：檢查「範圍」（只定沒標價的？）或種類有沒有勾。", true); return; }
-      status(`完成：改了 ${changed} 件${warned ? `，${warned} 件砍太多先沒填（黃色列）` : ""}` +
+      status(`完成：改了 ${changed} 件${warned ? `，${warned} 件比原價低一半以上先沒填（黃色列）` : ""}` +
         (run.cfg.autoSubmit ? "，已送出。" : "，綠色格子確認後按 Update。"));
     } catch (e) {
       GM_setValue(RUN_KEY, "");
