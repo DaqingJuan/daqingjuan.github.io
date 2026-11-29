@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.0
-// @description  自己的商店頁（Your Shop）一鍵定價：商店精靈查最低價再便宜一點，便宜貨直接用 itemdb 價省查詢次數，砍價太兇會先擋下來讓你確認。預設只填好、不送出。
+// @version      1.1
+// @description  自己的商店頁（Your Shop）一鍵定價：以市價（商店精靈最低價或 itemdb）為準，可以比市價低或高幾 NP／幾 %，全部品項同一設定或依種類（食品、服飾、書籍…）分開設。砍價太兇會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -21,6 +21,7 @@
 // - 商店精靈沒人賣時，退回用 itemdb 價；只看到一兩家亂標高價（像 999,999）也改用 itemdb 價
 // - 正確抓到自己的帳號（原版可能抓到頁面上別人的名字），排除自己的商店
 // - 被鎖（too many searches）會倒數，時間到自動繼續；隨時可以停
+// v1.1：可依種類分開設定（食品類、服飾類、書籍類…），每類可以比市價低或高幾 NP／幾 %；市價來源可選商店精靈或只用 itemdb（最快）
 // 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動送出」才會幫你按，整間店多頁模式也要勾這個。
 
 (function () {
@@ -38,8 +39,10 @@
   const DEFAULTS = {
     scope: "unpriced",   // unpriced：只定沒標價的；all：這頁全部
     whole: false,        // 整間店（多頁）
-    cutType: "np",       // np：少幾 NP；pct：少幾 %
-    cutAmount: 1,
+    source: "wizard",    // wizard：商店精靈最低價（便宜貨用 itemdb）；itemdb：只用 itemdb 市價，不查精靈
+    perGroup: false,     // false：全部品項同一設定；true：依種類分開設
+    rule: { dir: "down", amt: 1, unit: "np" },   // 比市價 低(down)/高(up) 幾 NP(np)/%(pct)
+    groups: {},          // 每個種類自己的設定 { food: { on, dir, amt, unit }, ... }
     searches: 3,         // 每個物品查商店精靈幾次（每次看到的賣家不一樣）
     cheapSkip: 1000,     // itemdb 市價低於這個就直接用 itemdb 價（0＝關掉）
     outlier: true,       // 忽略明顯亂標的超低價
@@ -48,6 +51,30 @@
   };
   const cfg = (() => { try { return { ...DEFAULTS, ...JSON.parse(GM_getValue(CFG_KEY, "{}")) }; } catch { return { ...DEFAULTS }; } })();
   const saveCfg = () => GM_setValue(CFG_KEY, JSON.stringify(cfg));
+  // 1.0 的舊設定（cutType / cutAmount）轉成新格式
+  if (cfg.cutAmount != null) { cfg.rule = { dir: "down", amt: cfg.cutAmount, unit: cfg.cutType === "pct" ? "pct" : "np" }; delete cfg.cutAmount; delete cfg.cutType; saveCfg(); }
+
+  // ---------- 種類分組（Neopets 的類型分得很細，歸成大類）----------
+  const GROUPS = [
+    ["food", "食品類", /food|candy|baked|hot ?dog|slushie|drink|pizza|sushi|ice cream|soup|fruit|vegetable|cheese|meat|sandwich|omelette|jelly|pastr|chocolate|cereal|bread|coffee|smoothie|borovan|cake|cookie|pie|dessert|burger|sweet|snack|cuisine|cooking|negg|tea|juice|gum|lolly|noodle|pasta|salad|taco|fish|cocktail|milk|grain|bean|sauce|toast/i],
+    ["clothes", "服飾類", /cloth|wearable|hat|shirt|shoe|dress|wig|jewel|accessor|costume|garb|wardrobe/i],
+    ["book", "書籍類", /book|scroll|tablet|comic|magazine|tome|novel|journal/i],
+    ["battle", "戰鬥類", /battle|defen[cs]e|weapon|armou?r|shield|bomb/i],
+    ["toy", "玩具／絨毛", /toy|plush|doll|usuki|ball|puzzle/i],
+    ["petpet", "寵物的寵物", /petpet/i],
+    ["medicine", "藥品／美容", /medicine|potion|grooming|healing|cure|soap|brush|shampoo|lotion/i],
+    ["collect", "收藏品", /stamp|card|coin|collect|codestone|charm|dubloon|trophy/i],
+    ["garden", "園藝／工具", /garden|tool|shovel|seed|plant/i],
+    ["other", "其他", /.*/],
+  ];
+  const groupOf = (type) => (GROUPS.find(([, , re]) => re.test(type || "")) || GROUPS[GROUPS.length - 1])[0];
+  const groupName = (k) => (GROUPS.find((g) => g[0] === k) || [, "其他"])[1];
+  function ruleFor(c, type) {
+    if (!c.perGroup) return { on: true, ...c.rule };
+    const g = c.groups[groupOf(type)];
+    return g ? { ...c.rule, ...g } : { on: false, ...c.rule };
+  }
+  const ruleText = (r) => `${r.dir === "up" ? "高" : "低"} ${fmt(r.amt)}${r.unit === "pct" ? "%" : " NP"}`;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const rand = (a, b) => a + Math.random() * (b - a);
@@ -71,7 +98,8 @@
       const input = tr.querySelector('input[name^="cost_"]');
       const img = tr.querySelector(".market-your-item__img")?.getAttribute("src") || "";
       if (!name || !input) return null;
-      return { name, field: input.name, current: num(input.value), img: (img.match(/([^/]+)\.(gif|png|jpe?g)/i) || [])[1] || "" };
+      const type = (tr.querySelector(".market-your-item__meta")?.textContent || "").replace(/^\s*Type:\s*/i, "").trim();
+      return { name, type, field: input.name, current: num(input.value), img: (img.match(/([^/]+)\.(gif|png|jpe?g)/i) || [])[1] || "" };
     }).filter(Boolean);
   }
   const fieldEl = (field) => app.querySelector(`input[name="${field}"]`);
@@ -190,9 +218,10 @@
     return a;
   }
 
-  function target(low) {
-    const amt = Math.max(0, Number(cfg.cutAmount) || 0);
-    const v = cfg.cutType === "pct" ? Math.floor(low * (100 - amt) / 100) : low - amt;
+  function target(low, r) {
+    const amt = Math.max(0, Number(r.amt) || 0);
+    const sign = r.dir === "up" ? 1 : -1;
+    const v = r.unit === "pct" ? (sign > 0 ? Math.ceil(low * (100 + amt) / 100) : Math.floor(low * (100 - amt) / 100)) : low + sign * amt;
     return Math.min(MAX_PRICE, Math.max(1, Math.round(v)));
   }
 
@@ -218,6 +247,9 @@
     .sap .src { color: #777; font-size: 11px; }
     .sap .force { border: 1px solid #c98a12; background: #fff; color: #a66d00; border-radius: 5px; cursor: pointer; font-size: 11px; }
     .sap .hint { color: #666; font-size: 11.5px; }
+    .sap .grp table td { vertical-align: middle; }
+    .sap .grp tr.none { opacity: .45; }
+    .sap .grp .types { color: #777; font-size: 11px; }
     input.sap-filled { background: #d6f5d6 !important; }
   `;
   document.head.appendChild(css);
@@ -225,18 +257,23 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.0</h3>
+    <h3>🏷️ 商店自動定價 1.1</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
     </div>
     <div class="rowz">
-      <span>比最低價少 <input type="number" data-k="cutAmount" min="0"> <select data-k="cutType"><option value="np">NP</option><option value="pct">%</option></select></span>
-      <span>每個物品查 <input type="number" data-k="searches" min="1" max="10" style="width:50px"> 次精靈</span>
+      <span>市價來源：<select data-k="source"><option value="wizard">商店精靈最低價</option><option value="itemdb">只用 itemdb（最快，不查精靈）</option></select></span>
+      <span class="wz">每個物品查 <input type="number" data-k="searches" min="1" max="10" style="width:50px"> 次精靈</span>
     </div>
-    <div class="rowz">
+    <div class="rowz wz">
       <span>itemdb 市價低於 <input type="number" data-k="cheapSkip" min="0" style="width:80px"> NP 就直接用 itemdb 價（0＝關）</span>
     </div>
+    <div class="rowz">
+      <span>品項：<select class="pg"><option value="0">全部品項同一設定</option><option value="1">依種類分開設定</option></select></span>
+      <span class="uni">比市價 ${ruleInputs("uni")}</span>
+    </div>
+    <div class="grp"></div>
     <div class="rowz">
       <label><input type="checkbox" data-k="outlier">忽略亂標的超低價</label>
       <label><input type="checkbox" data-k="guard">砍超過一半先問我</label>
@@ -252,6 +289,58 @@
   const goBtn = box.querySelector(".go");
   function status(t, err) { stEl.textContent = t; stEl.classList.toggle("err", !!err); }
 
+  // 比市價 低/高 幾 NP/% 的三個輸入框
+  function ruleInputs(id) {
+    return `<select data-r="dir" data-g="${id}"><option value="down">低</option><option value="up">高</option></select>` +
+      ` <input type="number" data-r="amt" data-g="${id}" min="0" style="width:60px">` +
+      ` <select data-r="unit" data-g="${id}"><option value="np">NP</option><option value="pct">%</option></select>`;
+  }
+  function bindRule(root) {
+    root.querySelectorAll("[data-r]").forEach((el) => {
+      const g = el.dataset.g, k = el.dataset.r;
+      const obj = () => g === "uni" ? cfg.rule : (cfg.groups[g] = cfg.groups[g] || { on: false, ...cfg.rule });
+      el.value = obj()[k];
+      el.addEventListener("change", () => { obj()[k] = k === "amt" ? Math.max(0, Number(el.value) || 0) : el.value; saveCfg(); });
+    });
+  }
+  bindRule(box.querySelector(".uni"));
+
+  // 依種類分開設定的表格：列出這頁有哪些種類、各幾件
+  const grpEl = box.querySelector(".grp");
+  const pgSel = box.querySelector(".pg");
+  function renderGroups() {
+    const rows = readRows();
+    const count = {}, types = {};
+    rows.forEach((r) => { const g = groupOf(r.type); count[g] = (count[g] || 0) + 1; (types[g] = types[g] || new Set()).add(r.type || "?"); });
+    const t = document.createElement("table");
+    t.innerHTML = "<tr><th>定價</th><th>種類（這頁件數）</th><th>比市價</th></tr>";
+    for (const [k, label] of GROUPS) {
+      if (!cfg.groups[k]) cfg.groups[k] = { on: !!count[k], ...cfg.rule };
+      const tr = document.createElement("tr");
+      if (!count[k]) tr.className = "none";
+      tr.innerHTML = `<td><input type="checkbox"></td><td><b></b> <span class="types"></span></td><td>${ruleInputs(k)}</td>`;
+      tr.querySelector("b").textContent = `${label}（${count[k] || 0}）`;
+      tr.querySelector(".types").textContent = types[k] ? [...types[k]].join("、") : "";
+      const cb = tr.querySelector("input[type=checkbox]");
+      cb.checked = !!cfg.groups[k].on;
+      cb.addEventListener("change", () => { cfg.groups[k].on = cb.checked; saveCfg(); });
+      t.appendChild(tr);
+    }
+    grpEl.replaceChildren(t);
+    bindRule(grpEl);
+    saveCfg();
+  }
+  function syncMode() {
+    pgSel.value = cfg.perGroup ? "1" : "0";
+    box.querySelector(".uni").hidden = !!cfg.perGroup;
+    grpEl.hidden = !cfg.perGroup;
+    box.querySelectorAll(".wz").forEach((el) => (el.hidden = cfg.source === "itemdb"));
+    if (cfg.perGroup) renderGroups();
+  }
+  pgSel.addEventListener("change", () => { cfg.perGroup = pgSel.value === "1"; saveCfg(); syncMode(); });
+  // 列表是頁面之後才畫出來的，等它出現再更新種類表
+  (async () => { for (let t = 0; t < 50 && !readRows().length; t++) await sleep(200); syncMode(); })();
+
   box.querySelectorAll("[data-k]").forEach((el) => {
     const k = el.dataset.k;
     if (el.type === "checkbox") el.checked = !!cfg[k]; else el.value = cfg[k];
@@ -259,6 +348,7 @@
       cfg[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) || 0 : el.value;
       if (k === "searches") cfg[k] = Math.min(10, Math.max(1, cfg[k]));
       saveCfg();
+      if (k === "source") syncMode();
     });
   });
 
@@ -296,8 +386,9 @@
 
   // ---------- 主流程 ----------
   async function pricePage(run) {
-    const rows = readRows().filter((r) => run.cfg.scope === "all" || r.current === 0);
-    if (!rows.length) return 0;
+    const c = run.cfg;
+    const rows = readRows().filter((r) => (c.scope === "all" || r.current === 0) && ruleFor(c, r.type).on);
+    if (!rows.length) { run.empty = (run.empty || 0) + 1; return 0; }
     status(`查 itemdb 市價（${rows.length} 件）…`);
     const { out: idb, status: st } = await itemdbPrices(rows);
     if (st === 401 || st === 403) status("itemdb 要先驗證：開一次 itemdb.com.br 再重跑。這次只用商店精靈。", true);
@@ -307,10 +398,14 @@
       const row = rows[i];
       const head = `(${i + 1}/${rows.length}) ${row.name}`;
       const ref = idb.get(norm(row.name)) || 0;
+      const rule = ruleFor(c, row.type);
       const entry = { name: row.name, before: row.current, after: 0, note: "", field: row.field };
       let low = 0;
       let usedWizard = false;
-      if (ref && cfg.cheapSkip > 0 && ref < cfg.cheapSkip) {
+      if (c.source === "itemdb") {
+        low = ref;
+        if (ref) entry.note = `itemdb 市價 ${fmt(ref)}`;
+      } else if (ref && c.cheapSkip > 0 && ref < c.cheapSkip) {
         low = ref;
         entry.note = `itemdb ${fmt(ref)}（便宜貨不查精靈）`;
       } else {
@@ -318,7 +413,7 @@
         const { sellers, cached } = await wizardSellers(row.name, (k) => status(`${head}：商店精靈第 ${k}/${cfg.searches} 次`));
         usedWizard = !cached;
         let list = sellers.filter((s) => s.owner.toLowerCase() !== me);
-        if (cfg.outlier) list = dropOutliers(list);
+        if (c.outlier) list = dropOutliers(list);
         if (list.length && ref && list.length < 3 && list[0].price > ref * 2) {
           // 只看到一兩家而且比 itemdb 貴一倍以上，通常是亂標的高價（例如 999,999），改用 itemdb
           low = ref;
@@ -333,11 +428,12 @@
         }
       }
       if (!low) {
-        entry.note = "精靈和 itemdb 都查不到，跳過";
+        entry.note = c.source === "itemdb" ? "itemdb 查不到，跳過" : "精靈和 itemdb 都查不到，跳過";
       } else {
-        entry.after = target(low);
+        entry.after = target(low, rule);
+        entry.note += `　→ ${c.perGroup ? groupName(groupOf(row.type)) + " " : ""}${ruleText(rule)}`;
         const tooLow = (ref && entry.after < ref * 0.5) || (row.current && entry.after < row.current * 0.5);
-        if (cfg.guard && tooLow) {
+        if (c.guard && tooLow) {
           entry.warn = true;
           entry.note += "　⚠ 砍超過一半，沒填";
         } else if (entry.after !== row.current) {
@@ -394,6 +490,7 @@
       GM_setValue(RUN_KEY, "");
       const changed = run.log.filter((x) => x.after && !x.warn && x.after !== x.before).length;
       const warned = run.log.filter((x) => x.warn).length;
+      if (!run.log.length) { status("沒有符合的品項：檢查「範圍」（只定沒標價的？）或種類有沒有勾。", true); return; }
       status(`完成：改了 ${changed} 件${warned ? `，${warned} 件砍太多先沒填（黃色列）` : ""}` +
         (run.cfg.autoSubmit ? "，已送出。" : "，綠色格子確認後按 Update。"));
     } catch (e) {
