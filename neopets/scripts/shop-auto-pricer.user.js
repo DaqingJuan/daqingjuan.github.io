@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.6
+// @version      1.6.1
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -192,9 +192,9 @@
     .sap label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
     .sap input[type=number] { width: 70px; padding: 2px 4px; }
     .sap select { padding: 1px 2px; }
-    .sap .go { margin-top: 6px; padding: 6px 18px !important; border: 0 !important; border-radius: 8px !important; background: #0d8a7a !important; color: #fff !important; font: 700 14px sans-serif; cursor: pointer; }
+    .sap .go { margin-top: 6px; padding: 6px 18px !important; border: 0 !important; border-radius: 8px !important; background: #0d8a7a !important; color: #fff !important; -webkit-text-fill-color: #fff !important; text-shadow: none !important; font: 700 14px sans-serif; cursor: pointer; }
     .sap .go.stop { background: #c0392b !important; }
-    .sap .go2 { margin-left: 6px; background: #fff !important; color: #0d6b5f !important; border: 2px solid #0d8a7a !important; }
+    .sap .go2 { margin-left: 6px; background: #fff !important; color: #0d6b5f !important; -webkit-text-fill-color: #0d6b5f !important; border: 2px solid #0d8a7a !important; }
     .sap .st { margin-top: 6px; font-weight: 700; color: #0d6b5f; min-height: 1.4em; }
     .sap .st.err { color: #c0392b; }
     .sap table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; background: #fff; }
