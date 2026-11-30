@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.5
+// @version      1.6
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -57,7 +57,8 @@
     ["toy", "玩具／絨毛", /toy|plush|doll|usuki|ball|puzzle/i],
     ["petpet", "寵物的寵物", /petpet/i],
     ["medicine", "藥品／美容", /medicine|potion|grooming|healing|cure|soap|brush|shampoo|lotion/i],
-    ["collect", "收藏品", /stamp|card|coin|collect|codestone|charm|dubloon|trophy/i],
+    ["codestone", "符石", /codestone/i],
+    ["collect", "收藏品", /stamp|card|coin|collect|charm|dubloon|trophy/i],
     ["garden", "園藝／工具", /garden|tool|shovel|seed|plant/i],
     ["other", "其他", /.*/],
   ];
