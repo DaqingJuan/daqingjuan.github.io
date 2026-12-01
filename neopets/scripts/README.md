@@ -8,7 +8,7 @@ https://daqingjuan.github.io/neopets/scripts/
 | 腳本 | 用途 | 更新日期 | 安裝 |
 |---|---|---|---|
 | NPC 商店行情標籤 | NPC 商店、拍賣場、交易站等頁面，在物品圖片左上角顯示 itemdb 市價（v1.7 起也支援索禮任務頁，v1.8 加入女巫塔，v1.9 加入太空船 Coincidence，v2.0 標示好賣／普通／難賣，v2.4～2.6 NPC 商店左下角列出利潤 ≥ 1 萬的商品，5 萬以上紅色標「很可以買」，附查價／商店精靈連結和「去買」按鈕；v2.7 價格暫存改 1 小時、加上自行確認警語；v3.0 搶貨加速：舊價格 0 秒先標、背景更新，達標商品置頂＋其他淡化，搶貨白名單，提示音＋分頁標題閃爍，按 Q 打開第一順位商品） | 2026-12-01 | [npc-price-tag.user.js](https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js) |
-| 議價自動填價 | NPC 商店議價頁自動填好出價：店主開價抹掉十位數跟個位數（87,333 → 87,300），不送出、不碰驗證 | 2026-11-26 | [haggle-prefill.user.js](https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js) |
+| 議價自動填價 | NPC 商店議價頁自動填好出價：店主開價抹掉十位數跟個位數（87,333 → 87,300），不碰驗證；v1.2 載入就填；v1.3 按 Q 或 Enter 送出（頁面有驗證時不作用） | 2026-12-01 | [haggle-prefill.user.js](https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js) |
 | 許願池小幫手 | 許願池自動填好捐 100 NP ＋ itemdb 市價最高（稀有度 90 以下）的願望，顯示今天第幾次（上限 7 次），送出由你按 | 2026-11-27 | [wishing-well-helper.user.js](https://daqingjuan.github.io/neopets/scripts/wishing-well-helper.user.js) |
 | 變形大師解題 | Shapeshifter 自動算出整關解法、綠框標出下一步；可勾「自動連續破關」一路衝高分榜（自動模式有凍結風險） | 2026-12-01 | [shapeshifter-solver.user.js](https://daqingjuan.github.io/neopets/scripts/shapeshifter-solver.user.js) |
 | 商店自動定價 | 自己的商店頁一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可依種類（食品、服飾、書籍…）分開設；不查商店精靈（v1.2），比 itemdb 或原價低一半以上先擋下來，黃色列可按「精靈查 8 次」核對（v1.3）；進頁面自動幫沒標價的新商品填價（v1.4）；精靈查完可自己輸入價格填入（v1.5）；符石獨立成一類可單獨加價（v1.6）；按鈕字看不清楚修正（v1.6.1）；面板加上自行確認警語（v1.7.1）；拿掉精靈分級模式，原價跟 itemdb 差超過 20% 先不填、可查精靈確認（v1.8）；修正「target is not a function」錯誤（v1.8.1）；預設只填不送出 | 2026-12-01 | [shop-auto-pricer.user.js](https://daqingjuan.github.io/neopets/scripts/shop-auto-pricer.user.js) |
