@@ -53,6 +53,9 @@
   --pumpkin: #c2531a;
   --pumpkin-bg: #fdeadd;
   --pumpkin-line: #f2b48c;
+  --frost: #1f6fa8;
+  --frost-bg: #e3f1fb;
+  --frost-line: #9ccbea;
   --rs-gold: #8a6a00;
   --rs-rare: #9b2c4c;
   --rs-rare-bg: #f9dfe6;
@@ -64,7 +67,7 @@
   :root:not([data-theme="light"]) {
     --bg: #121829; --panel: #1b2338; --ink: #e8ecf8; --muted: #9aa4c2; --line: #2c3654;
     --accent: #f2b53a; --accent-ink: #f7d38a; --done: #4cc58c; --done-bg: #173329; --link: #8fb0ff;
-    --pumpkin: #ff9a55; --pumpkin-bg: #3a2418; --pumpkin-line: #7a4426;
+    --pumpkin: #ff9a55; --pumpkin-bg: #3a2418; --pumpkin-line: #7a4426; --frost: #7cc4f5; --frost-bg: #16293a; --frost-line: #2f5878;
     --rs-gold: #f2cf5b; --rs-rare: #f38aa8; --rs-rare-bg: #42202b;
     color-scheme: dark;
   }
@@ -72,7 +75,7 @@
 :root[data-theme="dark"] {
   --bg: #121829; --panel: #1b2338; --ink: #e8ecf8; --muted: #9aa4c2; --line: #2c3654;
   --accent: #f2b53a; --accent-ink: #f7d38a; --done: #4cc58c; --done-bg: #173329; --link: #8fb0ff;
-  --pumpkin: #ff9a55; --pumpkin-bg: #3a2418; --pumpkin-line: #7a4426;
+  --pumpkin: #ff9a55; --pumpkin-bg: #3a2418; --pumpkin-line: #7a4426; --frost: #7cc4f5; --frost-bg: #16293a; --frost-line: #2f5878;
     --rs-gold: #f2cf5b; --rs-rare: #f38aa8; --rs-rare-bg: #42202b;
   color-scheme: dark;
 }
@@ -94,6 +97,7 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
 .list { display: grid; gap: 8px; }
 .item { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; transition: background .2s; }
 .item.is-hw { border-color: var(--pumpkin-line); }
+.item.is-ws { border-color: var(--frost-line); }
 .item.is-done { background: var(--done-bg); border-color: transparent; }
 .item.is-done .name { text-decoration: line-through; text-decoration-color: var(--done); color: var(--muted); }
 .check { appearance: none; width: 24px; height: 24px; margin: 2px 0 0; border: 2px solid var(--line); border-radius: 7px; background: var(--panel); cursor: pointer; display: grid; place-items: center; }
@@ -117,8 +121,16 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
 .hw-banner p { margin: 0; font-size: .88rem; }
 .hw-banner .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .hw-banner a { color: var(--pumpkin); font-weight: 700; font-size: .86rem; }
+.ws { display: inline-block; font-size: .72rem; font-weight: 700; letter-spacing: .02em; color: var(--frost); background: var(--frost-bg); border: 1px solid var(--frost-line); border-radius: 6px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
+.ws-banner { background: var(--frost-bg); border: 1px solid var(--frost-line); border-radius: 14px; padding: 14px 16px; display: grid; gap: 8px; }
+.ws-banner h2 { color: var(--frost); }
+.ws-banner p { margin: 0; font-size: .88rem; }
+.ws-banner .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ws-banner a { color: var(--frost); font-weight: 700; font-size: .86rem; }
 .toggle { font: inherit; font-size: .85rem; font-weight: 700; color: var(--pumpkin); background: var(--panel); border: 1px solid var(--pumpkin-line); border-radius: 99px; padding: 4px 12px; cursor: pointer; }
 .toggle[aria-pressed="true"] { background: var(--pumpkin); border-color: var(--pumpkin); color: var(--panel); }
+.ws-banner .toggle { color: var(--frost); border-color: var(--frost-line); }
+.ws-banner .toggle[aria-pressed="true"] { background: var(--frost); border-color: var(--frost); color: var(--panel); }
 .tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
 .tools a { display: grid; gap: 1px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--ink); text-decoration: none; }
 .tools a:hover { border-color: var(--link); }
@@ -214,6 +226,16 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
       <button class="toggle" id="hw-only" type="button" aria-pressed="false">只看萬聖節積分項目</button>
       <a href="https://www.neopets.com/festivaloffears/?prizepass=1" target="_blank" rel="noopener">看目前積分 →</a>
       <a href="https://www.jellyneo.net/?go=festival_of_fears&year=2026&id=fright_track" target="_blank" rel="noopener">積分攻略 →</a>
+    </div>
+  </div>
+
+  <div class="ws-banner" id="ws-banner" hidden>
+    <h2>冬季慶典 Prize Pass <small>12/1～1/3 23:59 NST</small></h2>
+    <p>有藍色「冬季慶典」標籤的項目可以累積 Starlight 積分，免費的 Holly Jolly 軌道滿級 10,500 分。每天固定能拿：雪精靈任務 10 次 300 分＋TDMBGPOP、降臨曆、大雪怪各 10 分；刮刮樂和捐禮物沒有上限。</p>
+    <div class="row">
+      <button class="toggle" id="ws-only" type="button" aria-pressed="false">只看冬季慶典積分項目</button>
+      <a href="https://www.neopets.com/winter/wintercelebration.phtml#prizepass" target="_blank" rel="noopener">看目前積分 →</a>
+      <a href="https://classic.support.neopets.com/hc/en-us/sections/50185132144525-Winter-Starlight-Celebration-Prize-Pass-2026" target="_blank" rel="noopener">官方說明 →</a>
     </div>
   </div>
 
@@ -592,7 +614,19 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
 <script>
 const N = (p) => `https://www.neopets.com${p}`;
 // hw: Fright Track points this activity earns during the Festival of Fears.
+// ws: Winter Starlight Celebration Prize Pass points (12/1–1/3 NST).
 const SECTIONS = [
+  { title: "冬季慶典", hint: "12/1～1/3 NST，做活動拿 Prize Pass 積分", items: [
+    { id: "wsc-pass", name: "冬季慶典通行證 Prize Pass", url: N("/winter/wintercelebration.phtml#prizepass"), note: "看目前積分、領獎。免費 Holly Jolly 軌道滿級 10,500 分；另一條 Deck the Mountain 要付 NC。", tag: "10,500 分", until: "2027-01-03",
+      links: [["活動總覽", N("/winter/wintercelebration.phtml#activities")]] },
+    { id: "wsc-missions", name: "每日任務 Daily Missions", url: N("/winter/wintercelebration.phtml#mission"), note: "15 個小任務，每完成一個領一份禮物（Gift），NST 午夜前要按 Claim。任務：偷大雪怪、逛襪子掛勾、逛 Neggery、領降臨曆、TDMBGPOP、玩 Igloo Garage Sale／Snow Muncher／Snow Roller／Snowball Fight 各一局送分、買冰雪刮刮樂、在 Snow Shop／Ice Crystal Shop 各買一樣、在 Wintery Petpet 買一隻寵物玩伴、冰原競技場打一場、完成一次雪精靈任務。領到的禮物拿去「捐禮物」換積分。", tag: "15 份禮物 / 天", until: "2027-01-03" },
+    { id: "wsc-advent", name: "降臨曆 Advent Calendar", url: N("/winter/adventcalendar.phtml"), note: "每天點開今天的格子領禮物。", ws: "+10 分 / 天", until: "2027-01-03" },
+    { id: "wsc-stocking", name: "襪子掛勾 Stocking Stufftacular", url: N("/mall/stocking.phtml"), note: "掛一隻襪子 +20 分，每個掛勾最多 10 隻襪子。", ws: "+20 分 / 隻", until: "2027-01-03" },
+    { id: "wsc-giftdrive", name: "捐禮物 Gift Drive", url: N("/winter/wintercelebration.phtml#giftdrive"), note: "把每日任務領到的禮物捐出去，每捐一次 +20 分，沒有每日上限。禮物點數（普通 10、少見 15、稀有 20、史詩 25）累積 300 點送 How to Roast Chestnuts。NC 禮物另有加碼獎勵，要花 NC，不想花就只捐免費的。", ws: "+20 分 / 次，無上限", until: "2027-01-03" },
+    { id: "wsc-dreampet", name: "夢幻寵物抽獎 Holiday Dream Neopet Giveaway", url: N("/winter/dreampet.phtml"), note: "活動限定抽獎，進去看今天能不能參加。", until: "2027-01-03" },
+    { id: "wsc-icecream", name: "冰淇淋推車 Ice Cream Cart", url: N("/winter/icecream.phtml"), note: "快樂谷的冰淇淋店，偶爾有便宜的限定口味。", until: "2027-01-03" },
+    { id: "wsc-tags", name: "禮物標籤 Gift Tags", url: N("/gift_tags.phtml"), note: "活動期間可以領或寄節慶禮物標籤。", until: "2027-01-03" },
+  ]},
   { title: "27 週年活動", hint: "11/10～11/20 NST，做活動拿慶典通行證點數", items: [
     { id: "np27-pass", name: "慶典通行證 Celebration Pass", url: N("/np27birthday/?tab=pass"), note: "看目前點數、領獎。免費軌 1,890 點送 250 NC，3,000 點送生日變色筆 Birthday Paint Brush。", tag: "3,000 點", until: "2026-11-20",
       links: [["活動總覽", N("/np27birthday/?tab=activities")], ["點數規則", "https://classic.support.neopets.com/hc/en-us/articles/50218173613325-How-do-I-earn-points"]] },
@@ -625,14 +659,14 @@ const SECTIONS = [
     { id: "jhudora", name: "黑暗精靈 Jhudora", url: N("/faerieland/darkfaerie.phtml"), note: "接任務後約 16 分鐘內交指定道具。沒交或時間到會掉回第 1 級，所以先查好價格再接。和 Illusen 共用冷卻。", jackpot: "第 47 級 Jhudoras Coin（約 2 億）、第 50 級 Jhudoras Scimitar of Secrets（約 1.2 億）、第 44 級 Jhudoras Crystals（約 520 萬）", tag: "每 12 小時" },
     { id: "coincidence", name: "太空船 Coincidence（Dr Landelbrot）", url: N("/space/coincidence.phtml"), note: "幫博士找指定道具（每樣 3 個）讓隨機事件機器恢復，道具太貴就跳過。" },
     { id: "earthfaerie", name: "土精靈 Illusen（Illusen's Glade）", url: N("/medieval/earthfaerie.phtml"), note: "和 Jhudora 一樣的任務：約 16 分鐘內交指定道具，成功升 1 級（最高 50），失敗會掉回第 1 級，所以先查好價格再接。35 級起只會要 r99 道具。Jhudora 當天做完後 12 小時內不能接 Illusen。獎品每 3 級換一次（獎品清單為 2025/10 版本，行情取自 itemdb 約略值）。", jackpot: "50 級 Illusens Living Sword（約 1 億）、47 級 Illusens Coin（約 7,600 萬）、44 級 Illusens Staff Handheld（約 175 萬，難賣）、38 級 Illusens Field Notes（約 170 萬）、35 級 Illusens Home Background（約 8.4 萬，難賣）。其餘等級的獎品都只有幾百到幾千 NP，41 級 Guardians of the Glade 約 1.5 萬" },
-    { id: "snowfaerie", name: "雪精靈 Snow Faerie", url: N("/winter/snowfaerie.phtml"), note: "一天最多 10 次，道具太貴就不要解。", jackpot: "Taelia Coin（約 2 億）、冰淇淋機優惠券（約 2,300 萬～2,500 萬）" },
+    { id: "snowfaerie", name: "雪精靈 Snow Faerie", url: N("/winter/snowfaerie.phtml"), note: "一天最多 10 次，道具太貴就不要解。", ws: "+30 分 / 次，一天 10 次", jackpot: "Taelia Coin（約 2 億）、冰淇淋機優惠券（約 2,300 萬～2,500 萬）" },
   ]},
   { title: "免費領取", hint: "點一下就拿，一天一次", items: [
     { id: "omelette", name: "巨大歐姆蛋 Giant Omelette", url: N("/prehistoric/omelette.phtml"), note: "拿一片歐姆蛋。" },
     { id: "jelly", name: "巨大果凍 Giant Jelly", url: N("/jelly/jelly.phtml"), note: "拿一塊果凍。" },
     { id: "petpetpark", name: "寵物玩伴公園 Petpet Park", url: N("/petpetpark/daily.phtml"), note: "點「Look in the Toy Chest」拿東西。" },
     { id: "quarry", name: "黑曜石採石場 Obsidian Quarry", url: N("/magma/quarry.phtml"), note: "拿一塊黑曜石。" },
-    { id: "tdmbgpop", name: "藍色 Grundo 娃娃 TDMBGPOP", url: N("/faerieland/tdmbgpop.phtml"), note: "跟娃娃說話。" },
+    { id: "tdmbgpop", name: "藍色 Grundo 娃娃 TDMBGPOP", url: N("/faerieland/tdmbgpop.phtml"), note: "跟娃娃說話。", ws: "+10 分 / 天" },
     { id: "slorg", name: "商店回饋 Rich Slorg", url: N("/shop_of_offers.phtml?slorg_payout=yes"), note: "隨機拿 50 或 100 NP。" },
     { id: "council", name: "阿塔都議會 Altador Council", url: N("/altador/council.phtml"), note: "完成 Altador 劇情才有每日禮物。" },
     { id: "moneytree", name: "搖錢樹 Money Tree", url: N("/donations.phtml"), note: "別人捐的免費東西，一天最多拿 10 樣。" },
@@ -663,7 +697,7 @@ const SECTIONS = [
   { title: "刮刮樂", items: [
     { id: "scratch-hw", name: "廢棄遊樂場刮刮樂 Deserted Fairground", url: N("/halloween/scratch.phtml"), note: "買卡後選卡片按「Sscratch」，刮 9 格裡的 6 格。要在網頁版刮才算積分。", tag: "1,200 NP · 每 2 小時", hw: "+5 分 / 張，一天 5 張" },
     { id: "scratch-desert", name: "失落沙漠刮刮樂", url: N("/desert/sc/kiosk.phtml"), note: "", tag: "500 NP · 每 4 小時" },
-    { id: "scratch-winter", name: "冰雪刮刮樂販售亭", url: N("/winter/kiosk.phtml"), note: "", tag: "600 NP · 每 6 小時" },
+    { id: "scratch-winter", name: "冰雪刮刮樂販售亭", url: N("/winter/kiosk.phtml"), note: "買卡就算分，買完再刮。", tag: "600 NP · 每 6 小時", ws: "+10 分 / 張，無上限" },
   ]},
   { title: "有冷卻時間", hint: "一天可以做好幾次", items: [
     { id: "springs", name: "康復泉 Healing Springs", url: N("/faerieland/springs.phtml"), note: "治好寵物、補血，偶爾送藥水。", jackpot: "Jade Scorchstone（約 7,000 萬）", tag: "每 30 分鐘" },
@@ -672,7 +706,7 @@ const SECTIONS = [
     { id: "buried", name: "藏寶 Buried Treasure", url: N("/pirates/buriedtreasure/index.phtml"), note: "", tag: "300 NP · 每 3 小時" },
     { id: "fishing", name: "釣釣漩渦 Fishing", url: N("/water/fishing.phtml"), note: "寵物釣魚技能會升級，等級越高越容易釣到好東西。每隻寵物都可以各釣一次。", jackpot: "變身藥水 Transmogrification Potion（約 1,250 萬～2,000 萬）", tag: "隨機冷卻" },
     { id: "shrine", name: "科贊神龕 Coltzan's Shrine", url: N("/desert/shrine.phtml"), note: "有機會加能力值或給 NP。", jackpot: "Coltzans Diadem（約 1,450 萬）", tag: "每 13 小時" },
-    { id: "snowager", name: "大雪怪 Snowager", url: N("/winter/snowager.phtml"), note: "牠睡著時可以偷寶物，被噴到寵物會掉血。", jackpot: "Sloth Negg（約 1,400 萬）", tag: "6、14、22 點 NST" },
+    { id: "snowager", name: "大雪怪 Snowager", url: N("/winter/snowager.phtml"), note: "牠睡著時可以偷寶物，被噴到寵物會掉血。", jackpot: "Sloth Negg（約 1,400 萬）", tag: "6、14、22 點 NST", ws: "+10 分 / 天" },
     { id: "dice", name: "致命骰子 Deadly Dice", url: N("/worlds/deadlydice.phtml"), note: "只在 NST 凌晨 0–1 點開。", tag: "0–1 點 NST" },
     { id: "symolhole", name: "地瓜鼠洞 Symol Hole", url: N("/medieval/symolhole.phtml"), note: "需要寵物玩伴。", jackpot: "Dig Down, Dig Deep（約 1,300 萬）" },
     { id: "turmaculus", name: "特馬庫拉斯 Turmaculus", url: N("/medieval/turmaculus.phtml"), note: "需要寵物玩伴，寵物玩伴有機會被吃掉。" },
@@ -706,11 +740,14 @@ const TOTAL = ALL_ITEMS.length;
 const KEY = "neo-daily-v1";
 const HW_KEY = "neo-daily-hw-only";
 const HW_END = "2026-10-31";
+const WS_KEY = "neo-daily-ws-only";
+const WS_START = "2026-12-01", WS_END = "2027-01-03";
 
 function nstDate() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 const hwActive = () => nstDate() <= HW_END;
+const wsActive = () => nstDate() >= WS_START && nstDate() <= WS_END;
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || "{}");
@@ -722,15 +759,18 @@ function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catc
 let state = load();
 let hwOnly = false;
 try { hwOnly = localStorage.getItem(HW_KEY) === "1"; } catch {}
+let wsOnly = false;
+try { wsOnly = localStorage.getItem(WS_KEY) === "1"; } catch {}
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function itemHtml(it) {
   const hw = hwActive() && it.hw;
+  const ws = wsActive() && it.ws;
   return `
-    <div class="item${hw ? " is-hw" : ""}${state.done[it.id] ? " is-done" : ""}" data-id="${it.id}">
+    <div class="item${hw ? " is-hw" : ""}${ws ? " is-ws" : ""}${state.done[it.id] ? " is-done" : ""}" data-id="${it.id}">
       <input class="check" type="checkbox" id="c-${it.id}" aria-label="完成 ${esc(it.name)}"${state.done[it.id] ? " checked" : ""}>
       <div class="body">
-        <span class="name"><a href="${it.url}" target="_blank" rel="noopener">${esc(it.name)}</a>${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ""}${hw ? `<span class="hw">萬聖節 ${esc(it.hw)}</span>` : ""}</span>
+        <span class="name"><a href="${it.url}" target="_blank" rel="noopener">${esc(it.name)}</a>${it.tag ? `<span class="tag">${esc(it.tag)}</span>` : ""}${hw ? `<span class="hw">萬聖節 ${esc(it.hw)}</span>` : ""}${ws ? `<span class="ws">冬季慶典 ${esc(it.ws)}</span>` : ""}</span>
         ${it.note ? `<span class="note">${esc(it.note)}</span>` : ""}
         ${it.jackpot ? `<span class="jackpot"><b>可能中：</b>${esc(it.jackpot)}</span>` : ""}
         ${it.links ? `<div class="links">${it.links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)}</a>`).join("")}</div>` : ""}
@@ -745,8 +785,14 @@ function render() {
   const btn = document.getElementById("hw-only");
   btn.setAttribute("aria-pressed", String(filter));
   btn.textContent = filter ? "顯示全部項目" : "只看萬聖節積分項目";
+  const wActive = wsActive();
+  document.getElementById("ws-banner").hidden = !wActive;
+  const wFilter = wActive && wsOnly;
+  const wbtn = document.getElementById("ws-only");
+  wbtn.setAttribute("aria-pressed", String(wFilter));
+  wbtn.textContent = wFilter ? "顯示全部項目" : "只看冬季慶典積分項目";
   document.getElementById("sections").innerHTML = SECTIONS.map((s) => {
-    const items = s.items.filter((it) => (!it.until || nstDate() <= it.until) && (!filter || it.hw));
+    const items = s.items.filter((it) => (!it.until || nstDate() <= it.until) && (!filter || it.hw) && (!wFilter || it.ws));
     if (!items.length) return "";
     return `
     <section>
@@ -773,6 +819,11 @@ document.getElementById("sections").addEventListener("change", (e) => {
   save(); updateBar();
 });
 document.getElementById("reset").addEventListener("click", () => { state = { day: nstDate(), done: {} }; save(); render(); });
+document.getElementById("ws-only").addEventListener("click", () => {
+  wsOnly = !wsOnly;
+  try { localStorage.setItem(WS_KEY, wsOnly ? "1" : "0"); } catch {}
+  render();
+});
 document.getElementById("hw-only").addEventListener("click", () => {
   hwOnly = !hwOnly;
   try { localStorage.setItem(HW_KEY, hwOnly ? "1" : "0"); } catch {}
