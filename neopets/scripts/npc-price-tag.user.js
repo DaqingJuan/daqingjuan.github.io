@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      2.6
+// @version      2.7
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -43,19 +43,21 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v2.7：價格暫存從 6 小時改成 1 小時，itemdb 一有新價格就跟上；左下角清單和標籤提示加上「請自行確認」警語。
 // v2.6：左下角清單每件加上好賣／普通／難賣標籤，以及 🔗 查價（itemdb）、🔗 商店精靈連結。
 // v2.5：NPC 商店商品名稱下面標「好賣／普通／難賣」；利潤 5 萬以上用紅色標「很可以買」。
 // v2.4：NPC 商店左下角列出「利潤 ≥ 1 萬」的商品（由高到低），按「去買」會捲到該商品並打開 Neopets 的購買確認視窗，
 // 確認、驗證、出價都由你自己按。
-// 只顯示資料，不會自動購買或送出。每頁最多向 itemdb 查一次，查過的價格會暫存 6 小時。
+// 只顯示資料，不會自動購買或送出。每頁最多向 itemdb 查一次，查過的價格會暫存 1 小時。
 
 (() => {
   "use strict";
 
   const PROFIT_GOOD = 10000;          // 價差達到這個數字就標綠色
   const PROFIT_HOT = 50000;           // 價差達到這個數字就標紅色（很可以買）
-  const CACHE_MS = 6 * 60 * 60 * 1000; // 價格暫存 6 小時
+  const CACHE_MS = 60 * 60 * 1000;     // 價格暫存 1 小時
   const CACHE_KEY = "npt-cache-v1";
+  const WARN = "⚠ 市價是 itemdb 的參考價，可能有延遲，買賣前請再到商店精靈自行確認。";
 
   // ---------- 小工具 ----------
   const zh = (n) =>
@@ -401,6 +403,7 @@
     .npt-deals .gain { color: #1f9d55; font-weight: 700; }
     .npt-deals .go { flex: none; border: 0; border-radius: 6px; padding: 5px 9px; background: #1f9d55; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
     .npt-deals .go:hover { background: #17824a; }
+    .npt-deals .disc { margin-top: 6px; padding: 5px 7px; border-radius: 6px; background: #fff4d6; color: #7a4b00; font-size: 11.5px; line-height: 1.4; }
   `;
   document.head.appendChild(css);
 
@@ -433,13 +436,13 @@
         // 沒有標價的頁面：直接看市價高低
         tag.classList.add(hit.v >= 100000 ? "good" : hit.v >= 10000 ? "ok" : "none");
         tag.textContent = zh(hit.v);
-        tag.title = `${c.name}\n市價約 ${hit.v.toLocaleString("en-US")} NP` + (hit.r ? `\n稀有度 r${hit.r}` : "") + "\n資料來源 itemdb.com.br";
+        tag.title = `${c.name}\n市價約 ${hit.v.toLocaleString("en-US")} NP` + (hit.r ? `\n稀有度 r${hit.r}` : "") + "\n資料來源 itemdb.com.br\n" + WARN;
       } else {
         const gain = hit.v - c.shopPrice;
         tag.classList.add(gain >= PROFIT_HOT ? "hot" : gain >= PROFIT_GOOD ? "good" : gain > 0 ? "ok" : "none");
         tag.textContent = zh(hit.v);
         tag.title = `${c.name}\n市價約 ${hit.v.toLocaleString("en-US")} NP\n店價 ${c.shopPrice.toLocaleString("en-US")} NP\n價差 ${gain >= 0 ? "+" : ""}${gain.toLocaleString("en-US")} NP` +
-          (hit.r ? `\n稀有度 r${hit.r}` : "") + "\n資料來源 itemdb.com.br";
+          (hit.r ? `\n稀有度 r${hit.r}` : "") + "\n資料來源 itemdb.com.br\n" + WARN;
       }
       c.el.classList.add("npt-host");
       c.el.appendChild(tag);
@@ -516,6 +519,10 @@
       };
       box.appendChild(row);
     }
+    const disc = document.createElement("div");
+    disc.className = "disc";
+    disc.textContent = WARN;
+    box.appendChild(disc);
     document.body.appendChild(box);
   }
 

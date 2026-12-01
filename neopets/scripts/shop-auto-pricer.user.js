@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.6.1
-// @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設。不查商店精靈，幾秒跑完。比原價砍一半以上會先擋下來，預設只填好、不送出。
+// @version      1.7.1
+// @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設；也可改用商店精靈分級定價（便宜的貼最低價、貴的抓中位數再打折）。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -20,6 +20,8 @@
 // - 黃色列有「精靈查 8 次」：查商店精靈 8 次列出最低幾家，核對後可以按「用精靈價」改用精靈最低價套同一個規則
 // - v1.5：精靈查完下面多一個「自己定價」輸入格，打數字按填入（或 Enter）就填進那件商品的價格欄
 // - v1.4：進商店頁發現沒標價（0 NP）的新上架商品，自動照目前規則填好價格（只填不送出），也有「只定沒標價的」按鈕
+// - v1.7：市價來源可選「商店精靈分級」：5,000 以下＝精靈最低 −1；5,000～30,000＝最便宜 5 家的中位數 −5%；30,000 以上＝中位數 −3%（門檻和 % 可改）。
+//   每件查精靈幾次可設（預設 6），結果暫存 1 小時；看到不到 3 家先不填（黃色列）。比較慢：30 件約 6～7 分鐘。
 // - 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動按 Update」才會幫你按，整間店多頁模式也要勾這個
 // 第一次用前，先在同一個 Chrome 打開 https://itemdb.com.br 一次（通過驗證）。
 
@@ -42,6 +44,9 @@
     guard: true,         // 比原價低一半以上先擋下來
     autoSubmit: false,
     autoUnpriced: true,  // 進頁面發現沒標價的商品，自動填好（不送出）
+    source: "itemdb",    // itemdb：照 itemdb 價套規則；wizard：商店精靈分級
+    wzRounds: 6,         // 分級模式每件查精靈幾次
+    t1: 5000, t2: 30000, p2: 5, p3: 3,  // 分級門檻：t1 以下最低 −1；t1～t2 中位數 −p2%；t2 以上中位數 −p3%
   };
   const cfg = (() => { try { return { ...DEFAULTS, ...JSON.parse(GM_getValue(CFG_KEY, "{}")) }; } catch { return { ...DEFAULTS }; } })();
   const saveCfg = () => GM_setValue(CFG_KEY, JSON.stringify(cfg));
@@ -160,19 +165,44 @@
     return { sellers };
   }
   // 查 8 次、合併賣家（排除自己），由便宜到貴
-  async function wizardCheck(name, onRound) {
+  async function wizardCheck(name, onRound, rounds = WZ_ROUNDS) {
     const seen = new Map();
     let err = "";
-    for (let i = 1; i <= WZ_ROUNDS; i++) {
+    for (let i = 1; i <= rounds; i++) {
+      if (stopping) break;
       onRound(i);
       const res = await wizardOnce(name);
       if (res.err) { err = res.err; break; }
       res.sellers.forEach((x) => { if (x.owner.toLowerCase() !== me && !seen.has(x.owner)) seen.set(x.owner, x); });
-      if (i < WZ_ROUNDS) await sleep(rand(1800, 3200));
+      if (i < rounds) await sleep(rand(1800, 3200));
     }
     return { sellers: [...seen.values()].sort((a, b) => a.price - b.price), err };
   }
   let stopping = false;
+
+  // 精靈結果暫存 1 小時（重跑不用再查）
+  const WZ_CACHE_KEY = "sap-wz-cache";
+  const WZ_CACHE_MS = 60 * 60 * 1000;
+  const wzCache = (() => { try { return JSON.parse(GM_getValue(WZ_CACHE_KEY, "{}")); } catch { return {}; } })();
+  for (const k in wzCache) if (Date.now() - wzCache[k].t > WZ_CACHE_MS) delete wzCache[k];
+  const saveWz = () => { try { GM_setValue(WZ_CACHE_KEY, JSON.stringify(wzCache)); } catch {} };
+
+  // 分級定價：中位數＝最便宜 5 家的中位數（避開 99,999 那種亂標的）
+  function tierPrice(sellers, c) {
+    const low = sellers[0].price;
+    const top = sellers.slice(0, 5).map((x) => x.price);
+    const h = top.length >> 1;
+    const med = top.length % 2 ? top[h] : Math.round((top[h - 1] + top[h]) / 2);
+    let v, how;
+    if (med < c.t1) { v = low - 1; how = `精靈最低 ${fmt(low)} −1`; }
+    else {
+      const p = med < c.t2 ? c.p2 : c.p3;
+      v = Math.floor(med * (100 - p) / 100);
+      how = `精靈中位數 ${fmt(med)} −${p}%`;
+      if (v < low - 1) { v = low - 1; how += `（比最低價還低，改最低 ${fmt(low)} −1）`; }
+    }
+    return { v: Math.min(MAX_PRICE, Math.max(1, v)), how, low, med };
+  }
 
 
   function target(low, r) {
@@ -213,6 +243,7 @@
     .sap tr.wzres .own input { width: 110px; padding: 3px 6px; border: 2px solid #a66d00; border-radius: 5px; font-size: 13px; }
     .sap tr.wzres .own .ok { color: #1f7a3a; font-weight: 700; }
     .sap .hint { color: #666; font-size: 11.5px; }
+    .sap .disc { margin-top: 6px; padding: 5px 8px; border-radius: 6px; background: #fff4d6; color: #7a4b00; -webkit-text-fill-color: #7a4b00; font-size: 12px; }
     .sap .grp table td { vertical-align: middle; }
     .sap .grp tr.none { opacity: .45; }
     .sap .grp .types { color: #777; font-size: 11px; }
@@ -223,10 +254,23 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.5</h3>
+    <h3>🏷️ 商店自動定價 1.7.1</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
+    </div>
+    <div class="rowz">
+      <span>市價來源：<select data-k="source"><option value="itemdb">itemdb（幾秒跑完）</option><option value="wizard">商店精靈分級（慢，比較準）</option></select></span>
+    </div>
+    <div class="tier">
+      <div class="rowz">
+        <span>中位數＝精靈最便宜 5 家的中位數；每件查精靈 <input type="number" data-k="wzRounds" min="1" max="8" style="width:46px"> 次</span>
+      </div>
+      <div class="rowz">
+        <span>低於 <input type="number" data-k="t1" min="0"> NP：最低價 −1</span>
+        <span>到 <input type="number" data-k="t2" min="0"> NP：中位數 −<input type="number" data-k="p2" min="0" style="width:46px">%</span>
+        <span>以上：中位數 −<input type="number" data-k="p3" min="0" style="width:46px">%</span>
+      </div>
     </div>
     <div class="rowz">
       <span>品項：<select class="pg"><option value="0">全部品項同一設定</option><option value="1">依種類分開設定</option></select></span>
@@ -240,9 +284,10 @@
     </div>
     <button type="button" class="go">開始定價</button>
     <button type="button" class="go go2">只定沒標價的</button>
+    <div class="disc">⚠ 定價依 itemdb／商店精靈的參考價，可能有延遲，買賣前請再到商店精靈自行確認。送出前請逐項看過綠色格子。</div>
     <div class="st"></div>
     <div class="out"></div>
-    <div class="hint">市價用 itemdb，不查商店精靈。第一次用前先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 一次。</div>`;
+    <div class="hint">itemdb 模式不查商店精靈；分級模式每件查精靈幾次，30 件約 6～7 分鐘，精靈被鎖就會停。第一次用前先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 一次。</div>`;
   app.parentNode.insertBefore(box, app);
   const stEl = box.querySelector(".st");
   const outEl = box.querySelector(".out");
@@ -292,7 +337,9 @@
   }
   function syncMode() {
     pgSel.value = cfg.perGroup ? "1" : "0";
-    box.querySelector(".uni").hidden = !!cfg.perGroup;
+    const wz = cfg.source === "wizard";
+    box.querySelector(".tier").hidden = !wz;
+    box.querySelector(".uni").hidden = !!cfg.perGroup || wz;
     grpEl.hidden = !cfg.perGroup;
     if (cfg.perGroup) renderGroups();
   }
@@ -317,6 +364,7 @@
     el.addEventListener("change", () => {
       cfg[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) || 0 : el.value;
       saveCfg();
+      if (k === "source") syncMode();
     });
   });
 
@@ -395,10 +443,11 @@
         ol.appendChild(li);
       });
       td.appendChild(ol);
-      const v = target(low, x.rule);
+      const tp = x.tierCfg ? tierPrice(sellers, x.tierCfg) : null;
+      const v = tp ? tp.v : target(low, x.rule);
       const b = document.createElement("button");
       b.type = "button"; b.className = "force";
-      b.textContent = `用精靈價：精靈最低 ${fmt(low)} ${ruleText(x.rule)} → 填 ${fmt(v)}`;
+      b.textContent = tp ? `用精靈價：${tp.how} → 填 ${fmt(v)}` : `用精靈價：精靈最低 ${fmt(low)} ${ruleText(x.rule)} → 填 ${fmt(v)}`;
       b.onclick = () => {
         const el = fieldEl(x.field);
         if (el) { setInput(el, v); el.classList.add("sap-filled"); b.textContent = `已填 ${fmt(v)}`; b.disabled = true; }
@@ -432,6 +481,7 @@
     if (!rows.length) { run.empty = (run.empty || 0) + 1; return 0; }
     status(`查 itemdb 市價（${rows.length} 件）…`);
     const { out: idb, status: st } = await itemdbPrices(rows);
+    if (c.source === "wizard") return priceByWizard(run, rows, idb);
     if (st !== 200) throw new StopRun(st === 401 || st === 403
       ? "itemdb 要先驗證：在同一個 Chrome 打開一次 itemdb.com.br，再重跑。"
       : `itemdb 查不到（HTTP ${st || "連線失敗"}），稍後再試。`);
@@ -459,6 +509,50 @@
       run.log.push(entry);
     }
     renderTable(run.log);
+    return filled;
+  }
+
+  // 商店精靈分級定價：一件一件查精靈
+  async function priceByWizard(run, rows, idb) {
+    const c = run.cfg;
+    const rounds = Math.min(8, Math.max(1, Number(c.wzRounds) || 6));
+    let filled = 0;
+    for (let i = 0; i < rows.length; i++) {
+      if (stopping || run.wzErr) break;
+      const row = rows[i];
+      const hit = idb.get(norm(row.name));
+      const ref = hit ? hit.price : 0;
+      const entry = { name: row.name, before: row.current, after: 0, note: "", field: row.field, ref, rule: ruleFor(c, row.type), tierCfg: c,
+        link: hit && hit.slug ? `https://itemdb.com.br/item/${hit.slug}` : "" };
+      let wz = wzCache[row.name];
+      if (!wz) {
+        const res = await wizardCheck(row.name, (r) => status(`商店精靈查價 ${i + 1}/${rows.length}：${row.name}（第 ${r}/${rounds} 次）`), rounds);
+        if (res.err && !res.sellers.length) { run.wzErr = res.err; break; }
+        wz = { t: Date.now(), sellers: res.sellers.slice(0, 10).map((x) => ({ owner: x.owner, link: x.link, price: x.price, stock: x.stock })) };
+        if (!res.err) { wzCache[row.name] = wz; saveWz(); }
+        if (res.err) run.wzErr = res.err;
+        if (i < rows.length - 1) await sleep(rand(1800, 3200));
+      }
+      entry.wz = { sellers: wz.sellers, err: "" };
+      if (!wz.sellers.length) {
+        entry.warn = true;
+        entry.note = `商店精靈查 ${rounds} 次都沒人賣，沒填` + (ref ? `（itemdb ${fmt(ref)}）` : "");
+      } else {
+        const tp = tierPrice(wz.sellers, c);
+        entry.after = tp.v;
+        entry.note = `${tp.how}　→ ${fmt(tp.v)}（看到 ${wz.sellers.length} 家${ref ? `，itemdb ${fmt(ref)}` : ""}）`;
+        const tooLow = c.guard && row.current && tp.v < row.current * 0.5;
+        if (wz.sellers.length < 3) { entry.warn = true; entry.note += "　⚠ 賣家太少，數字可能不準，沒填"; }
+        else if (tooLow) { entry.warn = true; entry.note += "　⚠ 比原價低一半以上，沒填"; }
+        else if (tp.v !== row.current) {
+          const el = fieldEl(row.field);
+          if (el) { setInput(el, tp.v); el.classList.add("sap-filled"); filled++; }
+        } else entry.note += "（價格不變）";
+      }
+      run.log.push(entry);
+      renderTable(run.log);
+    }
+    if (run.wzErr) throw new StopRun(`${run.wzErr}。已填 ${filled} 件（綠色格子），其餘下次再跑，查過的 1 小時內不會重查。`);
     return filled;
   }
 
