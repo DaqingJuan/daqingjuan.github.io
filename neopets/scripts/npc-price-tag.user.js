@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      2.7
+// @version      3.0
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -25,7 +25,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @connect      itemdb.com.br
-// @run-at       document-idle
+// @run-at       document-end
 // @downloadURL  https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
@@ -43,6 +43,13 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v3.0（搶貨加速）：
+//   - 價格先用舊暫存（7 天內）0 秒標好，背景再向 itemdb 更新超過 1 小時的價格，補貨時一進頁面就看得到行情
+//   - 達標商品自動排到商店最前面，沒利潤的淡化（滑鼠移上去恢復），可在左下角面板切換
+//   - 搶貨白名單：在面板「白名單」填英文品名，命中直接紫色標記、置頂、響警報，不用等查價
+//   - 有很可以買（≥5 萬）或白名單商品時響提示音、分頁標題閃「🔴 有貨」
+//   - 鍵盤按 Q 直接打開第一順位商品的購買確認視窗；「去買」不再延遲 0.35 秒
+//   - 確認視窗裡的 Cloudflare 驗證和確認購買，一樣由你自己按
 // v2.7：價格暫存從 6 小時改成 1 小時，itemdb 一有新價格就跟上；左下角清單和標籤提示加上「請自行確認」警語。
 // v2.6：左下角清單每件加上好賣／普通／難賣標籤，以及 🔗 查價（itemdb）、🔗 商店精靈連結。
 // v2.5：NPC 商店商品名稱下面標「好賣／普通／難賣」；利潤 5 萬以上用紅色標「很可以買」。
@@ -55,8 +62,60 @@
 
   const PROFIT_GOOD = 10000;          // 價差達到這個數字就標綠色
   const PROFIT_HOT = 50000;           // 價差達到這個數字就標紅色（很可以買）
-  const CACHE_MS = 60 * 60 * 1000;     // 價格暫存 1 小時
+  const CACHE_MS = 60 * 60 * 1000;     // 超過 1 小時的價格背景重查
+  const STALE_MAX_MS = 7 * 24 * 60 * 60 * 1000; // 7 天內的舊價格先拿來 0 秒標示
+  const HOTKEY = "q";                  // NPC 商店：按這個鍵打開第一順位商品（"" = 停用）
   const CACHE_KEY = "npt-cache-v1";
+  const PREF_KEY = "npt-prefs-v3";
+  const WL_KEY = "npt-whitelist-v3";
+  const IS_SHOP = /\/objects\.phtml/.test(location.pathname);
+
+  // 面板開關（存在 Tampermonkey 裡）
+  const prefs = Object.assign({ focusMode: true, hideHts: false, soundAlert: true },
+    (() => { try { return JSON.parse(GM_getValue(PREF_KEY, "{}")); } catch { return {}; } })());
+  const savePrefs = () => { try { GM_setValue(PREF_KEY, JSON.stringify(prefs)); } catch {} };
+  // 搶貨白名單：完整英文品名，一行一個，不分大小寫
+  let whitelist = (() => { try { return JSON.parse(GM_getValue(WL_KEY, "[]")); } catch { return []; } })();
+  let wlSet = new Set(whitelist.map((x) => x.trim().toLowerCase()).filter(Boolean));
+  const isWl = (name) => IS_SHOP && wlSet.has(String(name || "").trim().toLowerCase());
+  const saveWl = (list) => {
+    whitelist = list.map((x) => x.trim()).filter(Boolean);
+    wlSet = new Set(whitelist.map((x) => x.toLowerCase()));
+    try { GM_setValue(WL_KEY, JSON.stringify(whitelist)); } catch {}
+  };
+
+  // 提示音（瀏覽器可能要先在頁面點過一次才肯出聲）＋分頁標題閃爍
+  const alerted = new Set();
+  function alertTone(wl) {
+    if (!prefs.soundAlert) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      ctx.resume?.();
+      const t0 = ctx.currentTime;
+      (wl ? [1046, 1318, 1568] : [880, 1320]).forEach((f, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "triangle";
+        o.frequency.setValueAtTime(f, t0 + i * 0.08);
+        g.gain.setValueAtTime(0.18, t0 + i * 0.08);
+        g.gain.exponentialRampToValueAtTime(0.001, t0 + i * 0.08 + 0.15);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(t0 + i * 0.08); o.stop(t0 + i * 0.08 + 0.16);
+      });
+      setTimeout(() => ctx.close?.(), 800);
+    } catch {}
+  }
+  let titleTimer = null;
+  function flashTitle() {
+    if (titleTimer) return;
+    const orig = document.title;
+    let on = false;
+    titleTimer = setInterval(() => { on = !on; document.title = on ? "🔴 有貨！" + orig : orig; }, 600);
+    const stop = () => { clearInterval(titleTimer); titleTimer = null; document.title = orig; };
+    window.addEventListener("focus", stop, { once: true });
+    document.addEventListener("pointerdown", stop, { once: true });
+  }
   const WARN = "⚠ 市價是 itemdb 的參考價，可能有延遲，買賣前請再到商店精靈自行確認。";
 
   // ---------- 小工具 ----------
@@ -152,6 +211,17 @@
 
   // 各種商店頁面：找出每件商品的「標籤要貼的位置、名稱、圖片編號、店價」
   function collect() {
+    // 一般 NPC 商店走最快的路，不做其他頁面的判斷
+    if (IS_SHOP) {
+      const shop = [...document.querySelectorAll(".shop-item .item-img")].map((el) => ({
+        el,
+        card: el.closest(".shop-item"),
+        name: (el.dataset.name || el.closest(".shop-item")?.querySelector(".item-name")?.textContent || "").trim(),
+        img: imgIdOf(el.style.backgroundImage),
+        shopPrice: num(el.dataset.price),
+      }));
+      if (shop.length) return shop;
+    }
     const quest = collectQuest();
     if (quest) return quest;
     // 背包：只補 Karla 價格腳本查不到（顯示「?」，例如放在交易站的物品）或沒有標價的格子
@@ -373,6 +443,23 @@
     .npt-links a { color: #0b62c4; text-decoration: underline; }
     .npt-note button { margin-left: 6px; font: inherit; border: 0; background: none; cursor: pointer; color: #888; }
     .npt-tag.hot  { background: #d62828; font-size: 12px; box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0,0,0,.4); }
+    .npt-tag.wl   { background: #9b00ff; font-size: 12px; box-shadow: 0 0 0 2px #ffeb3b, 0 1px 6px rgba(155,0,255,.6); }
+    .shop-item.npt-dim { opacity: .28; transition: opacity .12s; }
+    .shop-item.npt-dim:hover { opacity: .95; }
+    .shop-item.npt-top-good { order: -1; }
+    .shop-item.npt-top-hot  { order: -2; }
+    .shop-item.npt-top-wl   { order: -3; }
+    .npt-deal-hl.npt-deal-wl { outline-color: #9b00ff !important; outline-width: 6px; }
+    .npt-deals .toggles { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: #333; padding-bottom: 5px; margin-bottom: 2px; border-bottom: 1px solid #cfe9d9; }
+    .npt-deals .toggles label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; user-select: none; }
+    .npt-deals .toggles .wlbtn { border: 1px solid #9b00ff; background: #fff; color: #7b00cc; border-radius: 5px; padding: 0 6px; font: 700 11px sans-serif; cursor: pointer; }
+    .npt-deals .wlbox { margin: 4px 0; }
+    .npt-deals .wlbox textarea { width: 100%; box-sizing: border-box; height: 90px; font: 12px/1.35 monospace; }
+    .npt-deals .wlbox button { margin-top: 3px; border: 0; border-radius: 5px; padding: 3px 9px; background: #9b00ff; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
+    .npt-deals .hk { font-size: 11.5px; color: #17824a; font-weight: 700; margin: 2px 0; }
+    .npt-deals .row.wl .nm, .npt-deals .row.wl .gain { color: #7b00cc; }
+    .npt-deals .wl-badge { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 6px; background: #9b00ff; color: #fff; font-size: 11px; }
+    .npt-deals .row.wl .go { background: #9b00ff; }
     .npt-sale-txt { display: inline-block; margin: 2px auto 0; padding: 0 6px; border-radius: 8px; border: 1px solid;
       font: 700 11px/1.5 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; }
     .npt-sale-txt.ets { color: #17824a; border-color: #3fb56f; background: #e6f6ec; }
@@ -419,12 +506,18 @@
   function paint(cells, cache) {
     for (const c of cells) {
       const hit = cache[c.key];
+      const wl = isWl(c.name);
       c.el.querySelector(".npt-tag")?.remove();
       c.el.querySelector(".npt-sale")?.remove();
-      if (!hit) continue;
+      if (!hit && !wl) continue;
       const tag = document.createElement("span");
       tag.className = "npt-tag";
-      if (hit.v == null) {
+      const age = hit && Date.now() - hit.t > CACHE_MS ? `\n（${Math.round((Date.now() - hit.t) / 3600000)} 小時前的價格，背景更新中）` : "";
+      if (wl) {
+        tag.classList.add("wl");
+        tag.textContent = hit?.v != null ? "★ " + zh(hit.v) : "★ 白名單";
+        tag.title = `【白名單】${c.name}\n店價 ${c.shopPrice.toLocaleString("en-US")} NP` + (hit?.v != null ? `\n市價約 ${hit.v.toLocaleString("en-US")} NP` : "") + age;
+      } else if (hit.v == null) {
         tag.classList.add("none");
         tag.textContent = "無行情";
         tag.title = `${c.name}\nitemdb 沒有市價資料`;
@@ -442,12 +535,12 @@
         tag.classList.add(gain >= PROFIT_HOT ? "hot" : gain >= PROFIT_GOOD ? "good" : gain > 0 ? "ok" : "none");
         tag.textContent = zh(hit.v);
         tag.title = `${c.name}\n市價約 ${hit.v.toLocaleString("en-US")} NP\n店價 ${c.shopPrice.toLocaleString("en-US")} NP\n價差 ${gain >= 0 ? "+" : ""}${gain.toLocaleString("en-US")} NP` +
-          (hit.r ? `\n稀有度 r${hit.r}` : "") + "\n資料來源 itemdb.com.br\n" + WARN;
+          (hit.r ? `\n稀有度 r${hit.r}` : "") + age + "\n資料來源 itemdb.com.br\n" + WARN;
       }
       c.el.classList.add("npt-host");
       c.el.appendChild(tag);
       const SALE = { ets: ["\u597d\u8ce3", "Easy to Sell"], regular: ["\u666e\u901a", "Regular"], hts: ["\u96e3\u8ce3", "Hard to Sell"] };
-      if (hit.s && SALE[hit.s]) {
+      if (hit?.s && SALE[hit.s]) {
         const sb = document.createElement("span");
         sb.className = "npt-sale " + hit.s + (c.quest ? " quest" : "");
         sb.textContent = SALE[hit.s][0];
@@ -458,7 +551,7 @@
       const nameEl = c.el.closest(".shop-item")?.querySelector(".item-name");
       if (nameEl) {
         nameEl.parentElement.querySelector(".npt-sale-txt")?.remove();
-        if (hit.s && SALE[hit.s]) {
+        if (hit?.s && SALE[hit.s]) {
           const st = document.createElement("div");
           st.className = "npt-sale-txt " + hit.s;
           st.textContent = SALE[hit.s][0];
@@ -469,54 +562,96 @@
     }
   }
 
-  // ---------- NPC 商店：利潤 ≥ 1 萬的商品清單 ----------
-  // 左下角列出值得買的商品（利潤由高到低）。按「去買」= 捲到那件商品並幫你點它一下，
-  // 之後的確認、人機驗證、出價都由你自己做；腳本不會自動送出。
+  // ---------- NPC 商店：搶貨清單 ----------
+  // 左下角列出值得買的商品，達標的排到商店最前面、沒利潤的淡化。
+  // 按「去買」或鍵盤 Q = 幫你點那件商品一下，打開 Neopets 的購買確認視窗；
+  // 視窗裡的驗證和確認都由你自己按，腳本不會自動送出。
+  let topEl = null;
+  let wlOpen = false;
+  const openItem = (el) => {
+    if (!el) return;
+    el.scrollIntoView({ behavior: "instant", block: "center" });
+    el.classList.remove("npt-deal-flash"); void el.offsetWidth; el.classList.add("npt-deal-flash");
+    (el.closest("a") || el).click();
+  };
   function dealsPanel(cells, cache) {
-    if (!/\/objects\.phtml/.test(location.pathname)) return;
+    if (!IS_SHOP) return;
     const deals = [];
     const seen = new Set();
+    let beep = false, beepWl = false;
     for (const c of cells) {
-      c.el.classList.remove("npt-deal-hl", "npt-deal-hot");
+      c.el.classList.remove("npt-deal-hl", "npt-deal-hot", "npt-deal-wl");
+      c.card?.classList.remove("npt-dim", "npt-top-good", "npt-top-hot", "npt-top-wl");
+      if (c.quest) continue;
       const hit = cache[c.key];
-      if (!hit || hit.v == null || !c.shopPrice || c.quest) continue;
-      const gain = hit.v - c.shopPrice;
-      if (gain < PROFIT_GOOD) continue;
+      const wl = isWl(c.name);
+      const gain = hit && hit.v != null && c.shopPrice ? hit.v - c.shopPrice : null;
+      const ok = wl || (gain != null && gain >= PROFIT_GOOD && !(prefs.hideHts && hit.s === "hts"));
+      if (!ok) {
+        if (prefs.focusMode && hit) c.card?.classList.add("npt-dim"); // 還沒查到價的不淡化
+        continue;
+      }
+      const hot = !wl && gain >= PROFIT_HOT;
       c.el.classList.add("npt-deal-hl");
-      if (gain >= PROFIT_HOT) c.el.classList.add("npt-deal-hot");
+      if (wl) c.el.classList.add("npt-deal-wl");
+      else if (hot) c.el.classList.add("npt-deal-hot");
+      if (prefs.focusMode) c.card?.classList.add(wl ? "npt-top-wl" : hot ? "npt-top-hot" : "npt-top-good");
+      if ((wl || hot) && !alerted.has(c.key)) { alerted.add(c.key); beep = true; if (wl) beepWl = true; }
       if (seen.has(c.el)) continue;
       seen.add(c.el);
-      deals.push({ c, hit, gain });
+      // 排序：白名單最前；其次利潤，好賣 +1.5 萬、難賣 −1.2 萬加權
+      const bonus = hit?.s === "ets" ? 15000 : hit?.s === "hts" ? -12000 : 0;
+      deals.push({ c, hit, gain, wl, hot, score: wl ? 1e12 + (gain || 0) : gain + bonus });
     }
+    if (beep) { alertTone(beepWl); flashTitle(); }
+    deals.sort((x, y) => y.score - x.score);
+    topEl = deals.length ? deals[0].c.el : null;
+
     document.querySelector(".npt-deals")?.remove();
-    if (!deals.length) return;
-    deals.sort((a, b) => b.gain - a.gain);
     const box = document.createElement("div");
     box.className = "npt-deals";
-    box.innerHTML = `<h4><span>利潤 ≥ ${zh(PROFIT_GOOD)}：${deals.length} 件</span><button type="button" aria-label="關閉">✕</button></h4>`;
+    box.innerHTML =
+      `<h4><span>${deals.length ? `搶貨清單：${deals.length} 件` : `目前沒有利潤 ≥ ${zh(PROFIT_GOOD)} 的商品`}</span><button type="button" aria-label="關閉">✕</button></h4>` +
+      `<div class="toggles">` +
+      `<label><input type="checkbox" data-pref="focusMode">達標置頂＋淡化其他</label>` +
+      `<label><input type="checkbox" data-pref="hideHts">不列難賣</label>` +
+      `<label><input type="checkbox" data-pref="soundAlert">提示音</label>` +
+      `<button type="button" class="wlbtn">白名單 ${whitelist.length}</button></div>` +
+      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名，例如&#10;Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>` +
+      (deals.length && HOTKEY ? `<div class="hk">⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` : "");
     box.querySelector("h4 button").onclick = () => box.remove();
+    box.querySelectorAll("input[data-pref]").forEach((inp) => {
+      inp.checked = !!prefs[inp.dataset.pref];
+      inp.onchange = () => { prefs[inp.dataset.pref] = inp.checked; savePrefs(); dealsPanel(cells, cache); };
+    });
+    const wlBox = box.querySelector(".wlbox");
+    wlBox.hidden = !wlOpen;
+    wlBox.querySelector("textarea").value = whitelist.join("\n");
+    box.querySelector(".wlbtn").onclick = () => { wlOpen = !wlOpen; wlBox.hidden = !wlOpen; };
+    wlBox.querySelector("button").onclick = () => {
+      saveWl(wlBox.querySelector("textarea").value.split("\n"));
+      wlOpen = false;
+      paint(cells, cache);
+      dealsPanel(cells, cache);
+    };
     for (const d of deals) {
       const row = document.createElement("div");
-      const hot = d.gain >= PROFIT_HOT;
-      row.className = "row" + (hot ? " hot" : "");
-      const sale = { ets: "好賣", regular: "普通", hts: "難賣" }[d.hit.s] || "";
+      row.className = "row" + (d.wl ? " wl" : d.hot ? " hot" : "");
+      const sale = { ets: "好賣", regular: "普通", hts: "難賣" }[d.hit?.s] || "";
       const q = encodeURIComponent(d.c.name);
+      const priceLine = d.hit?.v != null
+        ? `店 ${d.c.shopPrice.toLocaleString("en-US")} → 市 ${d.hit.v.toLocaleString("en-US")}　<span class="gain">${d.gain >= 0 ? "+" : ""}${d.gain.toLocaleString("en-US")}</span>`
+        : `店 ${d.c.shopPrice.toLocaleString("en-US")}　市價查詢中…`;
       row.innerHTML =
-        `<div class="info"><div class="nmrow"><span class="nm"></span>${hot ? '<span class="hot-badge">很可以買</span>' : ""}</div>` +
-        `<div class="sub">店 ${d.c.shopPrice.toLocaleString("en-US")} → 市 ${d.hit.v.toLocaleString("en-US")}　<span class="gain">+${d.gain.toLocaleString("en-US")}</span></div>` +
+        `<div class="info"><div class="nmrow"><span class="nm"></span>${d.wl ? '<span class="wl-badge">白名單</span>' : d.hot ? '<span class="hot-badge">很可以買</span>' : ""}</div>` +
+        `<div class="sub">${priceLine}</div>` +
         `<div class="meta">${sale ? `<span class="npt-sale-txt ${d.hit.s}">${sale}</span>` : ""}` +
         `<a href="https://itemdb.com.br/search?s=${q}" target="_blank" rel="noopener" title="在 itemdb 看行情和成交紀錄">🔗 查價</a>` +
         `<a href="/shops/wizard.phtml?string=${q}" target="_blank" rel="noopener" title="用商店精靈看玩家商店賣多少">🔗 商店精靈</a></div></div>` +
         `<button type="button" class="go">去買</button>`;
       row.querySelector(".nm").textContent = d.c.name;
       row.querySelector(".nm").title = d.c.name;
-      row.querySelector(".go").onclick = () => {
-        const el = d.c.el;
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.classList.remove("npt-deal-flash"); void el.offsetWidth; el.classList.add("npt-deal-flash");
-        // 跟你自己點商品圖一樣：打開這件商品的購買流程（有確認視窗就由你按）
-        setTimeout(() => (el.closest("a") || el).click(), 350);
-      };
+      row.querySelector(".go").onclick = () => openItem(d.c.el);
       box.appendChild(row);
     }
     const disc = document.createElement("div");
@@ -524,6 +659,15 @@
     disc.textContent = WARN;
     box.appendChild(disc);
     document.body.appendChild(box);
+  }
+  if (IS_SHOP && HOTKEY) {
+    document.addEventListener("keydown", (e) => {
+      if (e.key.toLowerCase() !== HOTKEY || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      if (!topEl || !document.contains(topEl)) return;
+      e.preventDefault();
+      openItem(topEl);
+    }, true);
   }
 
   let running = false;
@@ -546,14 +690,18 @@
 
     const cache = loadCache();
     const now = Date.now();
-    for (const k in cache) if (now - cache[k].t > CACHE_MS) delete cache[k];
+    for (const k in cache) if (!cache[k] || now - cache[k].t > STALE_MAX_MS) delete cache[k];
+    // 先用舊價格（7 天內）立刻標好，超過 1 小時的再到背景重查
     paint(cells, cache);
     questSummary(cells, cache);
     dealsPanel(cells, cache);
 
     const need = [];
     const seen = new Set();
-    for (const c of cells) if ((!cache[c.key] || cache[c.key].s === undefined) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
+    for (const c of cells) {
+      const h = cache[c.key];
+      if ((!h || h.s === undefined || now - h.t > CACHE_MS) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
+    }
 
     if (need.length) {
       const r = await lookup(need.map((c) => ({ name: c.name, img: c.img })));
@@ -573,7 +721,9 @@
           if (!byKey.has(it.name + "|")) byKey.set(it.name + "|", val);
         }
         for (const c of need) {
-          cache[c.key] = byKey.get(c.key) || byKey.get(c.name + "|") || { v: null, r: null, s: null, sp: null, t: now };
+          const got = byKey.get(c.key) || byKey.get(c.name + "|");
+          // 查不到時，有舊價格就先留著舊的（只更新時間），不要蓋成「無行情」
+          cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], t: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
         paint(cells, cache);

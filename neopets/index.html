@@ -406,9 +406,10 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
   <h2 class="tb-h2">自己做的腳本</h2>
   <div class="tb-grid">
     <article class="tb-card">
-      <h3>NPC 商店行情標籤 <span class="ver">v2.7</span><span class="ver">更新 2026-12-01</span><span class="badge safe">只顯示資訊</span></h3>
+      <h3>NPC 商店行情標籤 <span class="ver">v3.0</span><span class="ver">更新 2026-12-01</span><span class="badge safe">只顯示資訊</span></h3>
       <p>在物品圖片左上角顯示 itemdb 市價，綠色＝很划算、黃色＝小賺、灰色＝不划算。支援：NPC 商店、隱密塔、幾乎廢棄的閣樓、拍賣場（含拍賣精靈）、交易站、圓頂屋車庫拍賣、二手店、Money Tree，還有背包裡交易中顯示「?」的物品。v1.7 新增<b>索禮任務頁</b>（廚房、雪精靈、食人樹、Jhudora）：任務要的每樣材料都顯示 itemdb 市價（綠＝1 萬內、黃＝5 萬內、紅＝超過 5 萬），右下角還有材料市價合計，一眼看出值不值得解。v2.7 起價格暫存從 6 小時改成 1 小時，itemdb 一更新就跟上；左下角清單和標籤提示加上「請再自行確認」警語。</p>
       <p>v2.4～2.6 新增：NPC 商店左下角自動列出<b>利潤 ≥ 1 萬</b>的商品（由高到低，5 萬以上紅色標「很可以買」），清單每件附好賣／普通／難賣和 🔗 查價、商店精靈連結，商品名稱下面也標好賣／普通／難賣，按「去買」會捲到那件商品、打開購買確認視窗，確認、驗證和出價都由你自己按。</p>
+      <p>v3.0（搶貨加速）：價格先用 7 天內的舊暫存 0 秒標好，背景再更新超過 1 小時的價格，補貨一進頁面就看得到行情；達標商品自動排到商店最前面、沒利潤的淡化（滑鼠移上去恢復）；左下角面板可設<b>搶貨白名單</b>（填英文品名，命中直接紫色標記、置頂、響提示音，不用等查價）；有「很可以買」或白名單商品時響提示音、分頁標題閃「🔴 有貨」；鍵盤按 <b>Q</b> 直接打開第一順位商品的購買確認視窗，「去買」不再延遲。確認視窗裡的驗證和購買一樣由你自己按。</p>
       <p class="note">第一次用前，先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 通過驗證。資料來源：itemdb.com.br。</p>
       <div class="actions"><a class="btn" href="scripts/npc-price-tag.user.js">安裝</a></div>
     </article>
@@ -423,6 +424,12 @@ h2 small { font-family: var(--font-body); font-weight: 400; font-size: .8rem; co
       <p>許願池（Wishing Well）：進頁面自動填好捐 100 NP，願望自動選 CP 值最高的物品（itemdb 市價最高、稀有度 90 以下、不是 NC 物品）。候選名單是頁面下方最近實現的願望加上內建熱門清單，右下角面板依市價排好，點「選這個」可以換。面板顯示今天第幾次（上限 7 次），許滿就不再填，送出後頁面有「回許願池許下一個願」按鈕。</p>
       <p class="note">只會填好，「Make a Wish」要自己按。第一次用前，先在同一個 Chrome 打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 通過驗證。</p>
       <div class="actions"><a class="btn" href="scripts/wishing-well-helper.user.js">安裝</a></div>
+    </article>
+    <article class="tb-card">
+      <h3>變形大師解題 <span class="ver">v1.0</span><span class="ver">更新 2026-12-01</span><span class="badge risk">自動操作</span></h3>
+      <p>Shapeshifter（變形大師）：進遊戲頁自動讀盤面、符號循環和後面所有形狀，算出整關解法；盤面用綠框標出下一步要蓋的格子（紅框是形狀左上角），右下角面板列出全部步驟。按「下一步」放一個形狀，勾「自動連續破關」會自己一步步放、過關後自動開下一關，可設「打到第幾關停」，輸了或算不出來會停。分數就是關卡數，每過一個新關卡直接拿 NP，用來衝高分榜。</p>
+      <p class="note">半手動用「下一步」最安全。⚠️ 自動連續破關屬於機器人行為，有被凍結帳號的風險，自己評估。</p>
+      <div class="actions"><a class="btn" href="scripts/shapeshifter-solver.user.js">安裝</a></div>
     </article>
     <article class="tb-card">
       <h3>商店自動定價 <span class="ver">v1.8.1</span><span class="ver">更新 2026-12-01</span><span class="badge mid">半自動</span></h3>
