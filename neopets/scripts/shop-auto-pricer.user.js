@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.8
+// @version      1.8.1
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設；原價跟 itemdb 差太多的先不填，可一鍵查商店精靈確認。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -187,6 +187,13 @@
   for (const k in wzCache) if (Date.now() - wzCache[k].t > WZ_CACHE_MS) delete wzCache[k];
   const saveWz = () => { try { GM_setValue(WZ_CACHE_KEY, JSON.stringify(wzCache)); } catch {} };
 
+  function target(low, r) {
+    const amt = Math.max(0, Number(r.amt) || 0);
+    const sign = r.dir === "up" ? 1 : -1;
+    const v = r.unit === "pct" ? (sign > 0 ? Math.ceil(low * (100 + amt) / 100) : Math.floor(low * (100 - amt) / 100)) : low + sign * amt;
+    return Math.min(MAX_PRICE, Math.max(1, Math.round(v)));
+  }
+
   // ---------- 畫面 ----------
   const css = document.createElement("style");
   css.textContent = `
@@ -229,7 +236,7 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.8</h3>
+    <h3>🏷️ 商店自動定價 1.8.1</h3>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
