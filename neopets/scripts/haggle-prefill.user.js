@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.7
+// @version      1.8
 // @description  NPC shop haggle page: prefill the offer box with the asking price rounded down to the hundreds (87,333 -> 87,300); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -18,6 +18,7 @@
 // v1.2：頁面一載入就填（不等圖片廣告載完）；自動把驗證圖捲到畫面正中間，滑鼠直接點寵物就送出；
 //       綠色標籤提示「點寵物送出」。送出一定要你自己點驗證圖，腳本不會代按。
 // v1.3：議價頁沒有驗證時，按 Q 直接送出；出價欄自動取得焦點，按 Enter 也能送出。
+// v1.8：讀不到店主開價時，出價欄旁的標籤會把頁面上看到的文字（出價欄附近的前幾行）一併印出，方便回報原文。
 // v1.7（修正「自動議價有時候沒動作」）：
 //       - Haggle 按鈕一開始是停用的（網站驗證還沒過）時，之前只檢查一次就放棄；現在會等按鈕變可按（含 Cloudflare 驗證欄位填好）才送出，最多等 15 秒；驗證本身腳本不碰。
 //       - 安全上限改成「每件商品各自 3 分鐘最多 6 次、全部合計 20 次」（原本全部合計 6 次，自動搶連續幾件很快用完）。
@@ -114,7 +115,7 @@
     const b = document.createElement('span');
     b.className = 'hpp-badge';
     b.textContent = ' ← ' + (price ? price.toLocaleString() : '?') + ' → ' + (offer ? offer.toLocaleString() : '?') + '　' + hint;
-    b.style.cssText = 'margin-left:6px;padding:2px 6px;border-radius:4px;background:#2e7d32;color:#fff;font:bold 12px sans-serif;';
+    b.style.cssText = 'margin-left:6px;padding:2px 6px;border-radius:4px;background:#2e7d32;color:#fff;font:bold 12px sans-serif;white-space:pre-wrap;display:inline-block;max-width:520px;vertical-align:top;';
     input.insertAdjacentElement('afterend', b);
     const lab = document.createElement('label');
     lab.className = 'hpp-auto';
@@ -201,6 +202,13 @@
     return true;
   }
 
+  // 出價欄附近的前幾行文字（讀不到開價時印出來，方便回報原文）
+  function pageClues(input) {
+    const area = (input.form && (input.form.parentElement || input.form)) || document.body;
+    const lines = (area.innerText || '').split('\n').map(x => x.trim()).filter(Boolean);
+    return lines.slice(0, 8).join(' / ').slice(0, 300) || '（附近沒有文字）';
+  }
+
   let tries = 0;
   (function start() {
     const input = findInput();
@@ -209,7 +217,11 @@
     const prefilled = input ? (parseInt(String(input.value).replace(/,/g, ''), 10) || 0) : 0;
     if ((!input || (!price && !prefilled)) && tries++ < 20) { setTimeout(start, 150); return; }
     if (!input) return;
-    if (!price && !prefilled) { target = input; badge(input, null, 0, '讀不到店主開價，請自己填價再送出（自動送出已略過）'); return; }
+    if (!price && !prefilled) {
+      target = input;
+      badge(input, null, 0, '讀不到店主開價，請自己填價再送出（自動送出已略過）\n頁面上寫的：' + pageClues(input));
+      return;
+    }
     target = input;
     const cap = petCaptcha(input); // 一定要人點的驗證圖；Cloudflare 驗證由網站自己跑，腳本等它通過
     const btn = findSubmit(input);
