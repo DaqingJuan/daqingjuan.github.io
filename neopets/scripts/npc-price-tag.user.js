@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      4.1
+// @version      4.3
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）；NPC 商店頁另有補貨監視器：背景盯貨，白名單商品補貨時提醒並自動打開購買視窗
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -43,6 +43,8 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v4.3：拿掉內建白名單（原本約 460 項），一開始是空的，自己在左下角面板新增；之前已經在面板存過的白名單不受影響。
+// v4.2：搶貨模式多一項「手動（按 Q 才搶）」：補貨只提醒＋重新載入，不自動打開購買視窗，按 Q 才打開第一順位（利潤 1 萬以上、由高到低）。
 // v4.1：搶貨清單新增三種模式（白名單／利潤 5 萬以上／利潤 1 萬以上，預設 1 萬），清單和商店頁面一律依利潤由高到低排序，第一個最值錢。
 // v4.0（併入「補貨監視器」，兩支腳本合成一支）：
 //   - NPC 商店頁（type=shop）背景每 5～8 秒抓一次這間店（不整頁重載，用 Web Worker 計時，分頁在背景也不降速），比對庫存；
@@ -71,7 +73,7 @@
   "use strict";
 
   const PROFIT_GOOD = 10000;          // 價差達到這個數字就標綠色
-  const MODE_MIN = { wl: null, "50k": 50000, "10k": 10000 }; // 搶貨模式的利潤門檻
+  const MODE_MIN = { wl: null, "50k": 50000, "10k": 10000, manual: 10000 }; // 搶貨模式的利潤門檻
   const PROFIT_HOT = 50000;           // 價差達到這個數字就標紅色（很可以買）
   const CACHE_MS = 60 * 60 * 1000;     // 超過 1 小時的價格背景重查
   const STALE_MAX_MS = 7 * 24 * 60 * 60 * 1000; // 7 天內的舊價格先拿來 0 秒標示
@@ -85,440 +87,13 @@
   const prefs = Object.assign({ focusMode: true, hideHts: false, soundAlert: true, mode: "10k" },
     (() => { try { return JSON.parse(GM_getValue(PREF_KEY, "{}")); } catch { return {}; } })());
   const savePrefs = () => { try { GM_setValue(PREF_KEY, JSON.stringify(prefs)); } catch {} };
-  const DEFAULT_WL = `
-Love Bomb
-Nerkmid Coin
-Kreludan Engineering
-Interplanetary Communications
-Neopets 27th Birthday Goodie Bag
-NeoQuest Hero Stamp
-Chocolate Peanuts With Peas
-Strawberry Bomb
-Green Varwolf Morphing Potion
-Glittery Scorchstone
-How Purples Got Their Spots
-Yellow Varwolf Morphing Potion
-Beam Me Aboard
-Blue Varwolf Morphing Potion
-ARGH!!!! DONNA STAMP
-Red Varwolf Morphing Potion
-Floral Maractite Coin
-Bat Thing Usuki
-Gold Mote Stamp
-Choco Spray
-Wise Gnorbu Stamp
-Chocolate Sandwich
-Mummified Hot Dog
-Cyodrake Collectable Charm
-Leaf Taco
-Miri Stamp
-Chocoon
-Koya Korbat Huntress
-Crunchy Chocolate Grarrl
-Chocolate Lipstick
-Angelpuss Stamp
-Purple Twirly Shell
-Creamy Chocolate Pie
-Chocolately Cheese Wedges
-Gold Draik Egg
-Battle Slices Stamp
-Queen Fyora Usuki Doll
-Foil Food Shop Stamp
-Battle Uni Stamp
-Magical Mallow Chia Pop
-Skeith Defender Stamp
-Xantan Stamp
-Terask Stamp
-Edmund Stamp
-Holographic Virtupets Stamp
-Maraquan Draik Maractite Coin
-Alabaster Chesterdrawers Stamp
-Shumi Telescope Stamp
-Chococherry Blumaroo Ears
-Mastermind Plushie
-Igneot Stamp
-Holographic Magax Stamp
-Golden Dubloon Stamp
-Lord Kass Quiguki
-King Terask Plushie
-Upside Down Island Acara Stamp
-Darigan Moehog Stamp
-Baseball Kacheek Stamp
-Flaming Meerca Stamp
-Golden Shell
-Superior Reflection Shield
-Grave Danger Petpet Stamp
-Haunted Mansion Stamp
-Gallion Collectable Charm
-Meruth
-Giant Ghostkerchief Coin
-Kiss the Mortog Stamp
-Holographic Usukicon Stamp
-Woodland Eyrie Morphing Potion
-NeoQuest Logo Stamp
-Double Printed Evil Fuzzle Stamp
-Marillis Harbane
-Youve Been Hexed!
-World of Neopia Globe Bookshelf Decor
-Garden Bench
-Doglefox Plushie Bookshelf Decor
-Hungry Fungus
-Talinia Stamp
-Lord Kass Gnome
-Magical Rainbow Aisha Plushie
-Magical Green Krawk Plushie
-Pandaphant
-Faerie Bori Morphing Potion
-Duel Bazuka
-The Voodoo Techo
-Olde Zafara
-Snowbunny Stamp
-Crystal Kauvara Coin
-A Chia Halloween
-Meridellian Draik Stamp
-Horace Stamp
-Shenkuu Cherry Blossom Bookshelf Wallpaper
-Jacques Stamp
-Magical Red Koi Plushie
-Magical Red Skeith Plushie
-Waking the Draik
-Guardian of Fire Magic Plushie
-Tigerfruit Collectable Charm
-Magical Red Krawk Plushie
-Brass Usuki Coin
-Luxury Beach Scene Faerie Snowglobe
-Drackonack Stamp
-Guardian Of Spectral Magic Stamp
-Baelia Charm
-Dazzling Verdant Collectable Scarab
-Magical Blue Tonu Plushie
-Magical Blue Krawk Plushie
-Magical Yellow Skeith Plushie
-Magical Purple Blumaroo Plushie
-Halloween Chia Morphing Potion
-Blue PaintBrush Collectable Charm
-Morris Stamp
-Magical Cloud Lenny Plushie
-Champion
-Larnikin Coin
-Magical Red Blumaroo Plushie
-Magical Red Gelert Plushie
-Woodland Pteri Morphing Potion
-Royal Girl Kyrii Morphing Potion
-Red Draik Morphing Potion
-Darigan Draik Morphing Potion
-Choker of the Deep
-Monoceraptor Plushie
-Neopian Heroes
-Icy Doughnutfruit
-Hilda the Hedgewitch Stamp
-Oscar Stamp
-Beating Sloth
-Cloud Lenny Plushie
-Magical Green Wocky Plushie
-Rainbow Tuskaninny Plushie
-Halloween Cybunny Morphing Potion
-Grimtooth Stamp
-Doughnutfruit
-Kreludor Versus Neopia
-Holographic Coltzans Shrine Stamp
-Super Nova Coin
-Starry Draik Plushie
-Magical Green Koi Plushie
-Disco Print Bed
-Magical Green Kiko Plushie
-Spotted Blue Collectable Scarab
-Magical Red Grarrl Plushie
-Techo Statue Collectable Charm
-Anklet of the Deep
-Sargug
-Usukicon Year 9 Usuki
-Shoyru Pink Aviator Jacket
-Gondolier Usuki
-Jellybean Tree
-Lightning Lizard Plushie
-Mallow Coin
-Neopet V2 Coin
-Magical Red Lenny Plushie
-Magical Blue Nimmo Plushie
-Magical Red Kiko Plushie
-Streaked Maractite Coin
-Werewolf Usuki
-Siona
-Magical Tomato Chia Pop
-Mipsy Stamp
-Ready to Roll Stamp
-Roberta Plushie
-Magical Yellow Lenny Plushie
-Magical Red Nimmo Plushie
-Quiguki Musketeer
-Magical Pea Chia Pop
-Magical Spotted Blumaroo Plushie
-Rainbow Flotsam Morphing Potion
-Green Jetsam Morphing Potion
-Desert Ixi Morphing Potion
-Wrawk the Merciless Plushie
-Hubrid Nox
-Queen Fyora Stamp
-Royal Boy Kyrii Morphing Potion
-Darigan Ixi Morphing Potion
-Darigan Kau Morphing Potion
-My Life As A Lenny
-Spite Doll
-Acara Ice Cream Surprise
-Fiery Doughnutfruit
-Shadow Gulch Stamp
-Meerca Spy Stamp
-Magical Yellow Kiko Plushie
-Nibbled Cooking Pot Stamp
-Lord Kass Card
-Magical Blue Kacheek Plushie
-Green Kacheek Morphing Potion
-Baby Chomby Morphing Potion
-Striped Nimmo Morphing Potion
-Magical Blue Flotsam Plushie
-Sidney Plushie
-Plushie Kiko Morphing Potion
-Electric Ixi Morphing Potion
-Negg Faerie Stamp
-Secrets of Tombola
-Fire Ixi Morphing Potion
-Blue Doughnutfruit
-Magical Blue Kiko Plushie
-Darigan Wocky Morphing Potion
-Striped Jetsam Morphing Potion
-Meridell Toy Box
-Desert Chomby Morphing Potion
-Lord Kass Usuki
-Wraith Grundo Morphing Potion
-Fun Icy Cheese Pop
-Red Shoyru Morphing Potion
-Money Tree Coin
-Spotted Koi Plushie
-Christmas Wocky Morphing Potion
-Magical Red Yurble Plushie
-Magical Yellow Yurble Plushie
-Sword Of Apocalypse Stamp
-Ghost Kiko Morphing Potion
-Baby Kau Morphing Potion
-Purple Doughnutfruit
-Sasha Stamp
-Foil Slorg Stamp
-Magical Red Wocky Plushie
-Bottle of Bubbles Sand
-Baby Jetsam Morphing Potion
-Big Beefy Hot Dog
-Plushie Skeith Morphing Potion
-Zoomik
-Staff of Supernova
-Gold Velvet Chair
-Christmas Uni Morphing Potion
-Lost Desert Usuki
-Finding Illusen
-Ice Apple
-Faerie Ruki Morphing Potion
-Spotted Kougra Morphing Potion
-Shock Lizard Plushie
-Striped Xweetok Morphing Potion
-Magical Carrot Chia Pop
-Silver Doughnutfruit
-Blue Kau Morphing Potion
-Feather Bow and Arrow
-Island Blumaroo Morphing Potion
-Magical MSP Poogle Plushie
-Magical Blue Shoyru Plushie
-Cheese Pillow
-Meridell Usuki Queen
-Striped Kau Morphing Potion
-Neopian Times Newspaper Bookshelf Decor
-Maraquan Grarrl Morphing Potion
-Starry Draik Morphing Potion
-Plushie Bori Morphing Potion
-Boraxis Plushie
-Plushie Scorchio Morphing Potion
-Maractite Krawk Morphing Potion
-Green Doughnutfruit
-Von Roos Castle Stamp
-NeoQuest II Esophagor Stamp
-Green Draik Morphing Potion
-Dark Battle Duck Stamp
-Tyrannian Usuki Reject
-Halloween Blumaroo Morphing Potion
-Geraptiku Stamp
-Red Brick Bath Tub
-Blue Zafara Morphing Potion
-Ramtor Stamp
-Meepit Muffins
-Jelly Garden Fountain
-Frozen Lizard Plushie
-Halloween Grarrl Morphing Potion
-Island Skeith Morphing Potion
-Jolly Pumpkin
-Sugar Tonu Skull
-Magical Onion Chia Pop
-Full Zafara Armour
-Cloud Grarrl Morphing Potion
-Transparent Skeith Morphing Potion
-Snow Eyrie Morphing Potion
-Halloween Kau Morphing Potion
-Water Usul Morphing Potion
-Magical Lime Chia Pop
-Magical Coconut Chia Pop
-Usuki Defender
-Halloween Aisha Morphing Potion
-Kass Toy Box
-Disco Bruce Plushie
-Magical Durian Chia Pop
-Halloween Hissi Morphing Potion
-Halloween Meerca Morphing Potion
-Taiko Standing Drum Collectable Charm
-Khan the Unstoppable
-Zafara Double Agent Stamp
-Magical Yellow Wocky Plushie
-Woodland Bori Morphing Potion
-Little Brother Usuki
-Anubits Stamp
-French Onion Soup
-Darigan Draik Egg
-Lenny Witchcraft
-Gooseberry Crepe
-Gors The Mighty Stamp
-Magical Juppie Swirl Chia Pop
-Baby JubJub Morphing Potion
-Desert Lutari Morphing Potion
-Island Wocky Morphing Potion
-Halloween Kyrii Morphing Potion
-Desert Flotsam Morphing Potion
-Biyako Stamp
-Baby Korbat Morphing Potion
-Shiny Monoceraptor Stamp
-Meridell Usuki King
-Plantcake
-Magical Green Elephante Toy
-Maraquan Usul Morphing Potion
-Wraith Scorchio Morphing Potion
-Graduate Usuki
-Grundo Warehouse Stamp
-Magical Starry Lupe Plushie
-Jahbal Stamp
-Brown Bruce Morphing Potion
-Greater Yellow Collectable Scarab
-Halloween Techo Morphing Potion
-A History of Chias
-Baby Koi Morphing Potion
-Yellow Gelert Morphing Potion
-Earth Faerie Doll
-Rainbow Doughnutfruit
-Giant Jeran Plushie
-Shadow Blumaroo Morphing Potion
-Island Mynci Morphing Potion
-Quilin
-Faerie Birdhouse
-Purple Draik Morphing Potion
-Green Chia Morphing Potion
-Snow Bori Morphing Potion
-Fire Skeith Morphing Potion
-Misaligned Printer Stamp
-Blue Bori Morphing Potion
-Maractite Peophin Morphing Potion
-Grapefruit Cake
-The Future of Fire
-Advanced Kreludan Physics
-Full Skeith Armour
-Island Grundo Morphing Potion
-Desert Blumaroo Morphing Potion
-Faerie Draik Morphing Potion
-Darigan Bori Morphing Potion
-Darigan Blumaroo Morphing Potion
-Silver Buzzer Coin
-I Love Lord Kass Bed
-Cloud Cybunny Morphing Potion
-Mini Giant Jelly
-Blue Kiko Morphing Potion
-Faerie Skeith Morphing Potion
-Rainbow Cybunny Negg
-Pteri Egg Shot
-Candy Floss Carrot
-Glowing Table
-Faerie Lupe Morphing Potion
-Usuki Dream Jetski
-Tiger Sofa
-Blue Krawk Morphing Potion
-Yellow Wocky Morphing Potion
-Water Acara Morphing Potion
-Yellow Skeith Morphing Potion
-Ghost Draik Morphing Potion
-Tomos Stamp
-Halloween Ixi Morphing Potion
-Plushie Korbat Morphing Potion
-Island Poogle Morphing Potion
-White Skeith Morphing Potion
-Baby Acara Morphing Potion
-Zafara War
-Black and Yellow Collectable Scarab
-Cloud Scorchio Morphing Potion
-Island Cybunny Morphing Potion
-Baby Uni Morphing Potion
-Desert Scorchio Morphing Potion
-Maractite Draik Morphing Potion
-Count Von Roo Plushie Stamp
-Desert Aisha Morphing Potion
-Magical Plum Chia Pop
-Mootix Table
-Red Zafara Morphing Potion
-Shadow Skeith Morphing Potion
-Pink Chokato
-Darigan Grarrl Morphing Potion
-Island JubJub Morphing Potion
-Fire Kiko Morphing Potion
-Shadow Ruki Morphing Potion
-Magical Strawberry Chia Pop
-Yellow Doughnutfruit
-Yellow Lenny Morphing Potion
-Pan Galactic Gargle Slushie
-Woodland Skeith Morphing Potion
-Maractite Hissi Morphing Potion
-Fountain of Youth
-Year 9 Usuki
-Valentines Girl Usuki
-Pirate Captain Usuki
-Transparent Lenny Morphing Potion
-Souper Bowl
-Island Bruce Morphing Potion
-Zombie Buzz Morphing Potion
-Island Krawk Morphing Potion
-Stealthy Krawk Morphing Potion
-Magical Aubergine Chia Pop
-Darigan Spectre Stamp
-Yellow Draik Morphing Potion
-Super Hero Usuki
-Electric Grarrl Morphing Potion
-Christmas Kougra Morphing Potion
-Magical Green Tonu Plushie
-Magical Orange Chia Pop
-Starry Skeith Morphing Potion
-Magical Peach Chia Pop
-Sloth Evil Coconut
-Yellow Kacheek Morphing Potion
-Trigonometry Hyperbolics
-Shadow Chomby Morphing Potion
-Disco Birdhouse
-Magical Pepper Chia Pop
-Vegetarian Sloth Wrap
-Plushie Bruce Morphing Potion
-Snow PaintBrush Coin
-Fire Nimmo Morphing Potion
-Erisim T-Shirt
-Darigan Mynci Morphing Potion
-Red Kacheek Morphing Potion
-Yellow Molten
-`.split('\n').map((s) => s.trim()).filter(Boolean);
+  const DEFAULT_WL = ``.split('\n').map((s) => s.trim()).filter(Boolean);
 
-  // 搶貨白名單：完整英文品名，一行一個，不分大小寫、忽略標點；沒存過就用上面的預設清單
+  // 搶貨白名單：完整英文品名，一行一個，不分大小寫、忽略標點；沒有內建清單，自己在左下角面板新增
   const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
   let whitelist = (() => {
     try { const v = JSON.parse(GM_getValue(WL_KEY, "null")); if (Array.isArray(v)) return v; } catch {}
-    return DEFAULT_WL.slice();
+    return [];
   })();
   let wlSet = new Set(whitelist.map(norm).filter(Boolean));
   const isWl = (name) => IS_SHOP && wlSet.has(norm(name));
@@ -1072,7 +647,7 @@ Yellow Molten
     box.innerHTML =
       `<h4><span>${deals.length ? `搶貨清單：${deals.length} 件` : prefs.mode === "wl" ? "目前沒有白名單商品" : `目前沒有利潤 ≥ ${zh(MODE_MIN[prefs.mode] ?? PROFIT_GOOD)} 的商品`}</span><button type="button" aria-label="關閉">✕</button></h4>` +
       `<div class="toggles modes">` +
-      [["wl", "白名單"], ["50k", "利潤 5 萬以上"], ["10k", "利潤 1 萬以上"]]
+      [["wl", "白名單"], ["50k", "利潤 5 萬以上"], ["10k", "利潤 1 萬以上"], ["manual", "手動（按 Q 才搶）"]]
         .map(([v, t]) => `<label><input type="radio" name="npt-mode" value="${v}"${prefs.mode === v ? " checked" : ""}>${t}</label>`).join("") +
       `</div>` +
       `<div class="toggles">` +
@@ -1362,6 +937,11 @@ Yellow Molten
       addLog("命中 " + msg);
       // 背景偵測到的補貨：馬上提醒。載入頁面時就有的貨，提示音由左下角清單那邊響，這裡不重複。
       if (!initial) { alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg); }
+      if (prefs.mode === "manual") {
+        // 手動模式：只提醒，不自動打開購買視窗；重新載入讓畫面是最新的，之後按 Q 搶第一順位
+        if (!initial && !navigating) { navigating = true; setSt("補貨了，重新載入頁面…按 Q 搶第一順位", "#c0392b"); location.reload(); }
+        return;
+      }
       if (!cfg.autoOpen || navigating) return;
       const first = hits[0];
       const live = findLiveItem(first.name);
