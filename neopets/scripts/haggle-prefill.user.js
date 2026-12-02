@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.6
+// @version      1.7
 // @description  NPC shop haggle page: prefill the offer box with the asking price rounded down to the hundreds (87,333 -> 87,300); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -18,6 +18,11 @@
 // v1.2：頁面一載入就填（不等圖片廣告載完）；自動把驗證圖捲到畫面正中間，滑鼠直接點寵物就送出；
 //       綠色標籤提示「點寵物送出」。送出一定要你自己點驗證圖，腳本不會代按。
 // v1.3：議價頁沒有驗證時，按 Q 直接送出；出價欄自動取得焦點，按 Enter 也能送出。
+// v1.7（修正「自動議價有時候沒動作」）：
+//       - Haggle 按鈕一開始是停用的（網站驗證還沒過）時，之前只檢查一次就放棄；現在會等按鈕變可按（含 Cloudflare 驗證欄位填好）才送出，最多等 15 秒；驗證本身腳本不碰。
+//       - 安全上限改成「每件商品各自 3 分鐘最多 6 次、全部合計 20 次」（原本全部合計 6 次，自動搶連續幾件很快用完）。
+//       - 讀不到店主開價時多認「NP」寫法；出價欄已有數字就照那個數字送；真的讀不到會在畫面上寫出原因，不再什麼都不做。
+//       - 每一種不自動送出的情況，出價欄旁的綠色標籤都會寫原因（有驗證圖、按鈕等太久、達上限、出價欄是空的…）。
 // v1.6（提速＋計時）：自動送出的等待從 300 毫秒縮到 60 毫秒；左下角顯示各段花的時間
 //       （偵測→開窗→按 Yes→議價頁就緒→送出，需搭配「NPC 商店行情標籤」v4.7），結果頁另外顯示店主回的那句話，用來找還慢在哪、為什麼沒搶到。
 // v1.5：搭配「NPC 商店行情標籤」v4.5 的自動搶：議價結果出來（頁面沒有出價欄）後，1.5 秒自動點店主圖片的連結回到剛才那間商店，
@@ -44,12 +49,12 @@
   function findAskingPrice(input) {
     const scopes = [];
     const said = [...document.querySelectorAll('p, div, td, span, b')]
-      .filter(e => /shopkeeper|says|less than|want/i.test(e.textContent) && /Neopoints/i.test(e.textContent))
+      .filter(e => /shopkeeper|says|less than|want|offer/i.test(e.textContent) && /Neopoints|\bNP\b/i.test(e.textContent))
       .sort((a, b) => a.textContent.length - b.textContent.length);
     if (said[0]) scopes.push(said[0]);
     if (input && input.form) scopes.push(input.form.parentElement || input.form);
     for (const el of scopes) {
-      const nums = [...el.textContent.matchAll(/([\d][\d,]*)\s*Neopoints/gi)]
+      const nums = [...el.textContent.matchAll(/([\d][\d,]*)\s*(?:Neopoints|NP\b)/gi)]
         .map(m => parseInt(m[1].replace(/,/g, ''), 10))
         .filter(n => n > 0);
       if (nums.length) return nums[nums.length - 1]; // 最後一個 = 店主最新開價
@@ -70,18 +75,16 @@
   const AUTO_KEY = 'hpp-auto-haggle';
   const autoOn = () => { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch (e) { return true; } };
   const setAuto = (v) => { try { localStorage.setItem(AUTO_KEY, v ? '1' : '0'); } catch (e) {} };
-  // 安全閥：3 分鐘內最多自動送 6 次
-  const CNT_KEY = 'hpp-auto-count', MAX_AUTO = 6, WINDOW_MS = 180000;
-  function autoQuotaOk() {
-    let arr = [];
-    try { arr = JSON.parse(sessionStorage.getItem(CNT_KEY) || '[]').filter(t => Date.now() - t < WINDOW_MS); } catch (e) {}
-    return arr.length < MAX_AUTO;
+  // 安全閥：每件商品各自 3 分鐘最多自動送 6 次（店主一直回價時不會無限議價），全部合計最多 20 次
+  const CNT_KEY = 'hpp-auto-count', MAX_PER_ITEM = 6, MAX_ALL = 20, WINDOW_MS = 180000;
+  const itemId = (location.search.match(/obj_info_id=(\d+)/) || [])[1] || '?';
+  function quotaArr() {
+    try { return JSON.parse(sessionStorage.getItem(CNT_KEY) || '[]').filter(x => x && x.t && Date.now() - x.t < WINDOW_MS); } catch (e) { return []; }
   }
+  function autoQuotaOk() { const a = quotaArr(); return a.filter(x => x.id === itemId).length < MAX_PER_ITEM && a.length < MAX_ALL; }
   function autoQuotaUse() {
-    let arr = [];
-    try { arr = JSON.parse(sessionStorage.getItem(CNT_KEY) || '[]').filter(t => Date.now() - t < WINDOW_MS); } catch (e) {}
-    arr.push(Date.now());
-    try { sessionStorage.setItem(CNT_KEY, JSON.stringify(arr)); } catch (e) {}
+    const a = quotaArr(); a.push({ t: Date.now(), id: itemId });
+    try { sessionStorage.setItem(CNT_KEY, JSON.stringify(a)); } catch (e) {}
   }
 
   // 驗證圖（點寵物送出的那張圖）或 Cloudflare 驗證
@@ -89,6 +92,13 @@
     const form = (input && input.form) || document;
     return form.querySelector('input[type="image"]') ||
       document.querySelector('input[type="image"][src*="captcha"], img[src*="captcha"], .cf-turnstile, [id*="turnstile"], iframe[src*="challenges.cloudflare.com"]');
+  }
+
+  // 一定要人點的驗證圖（點寵物那種）
+  function petCaptcha(input) {
+    const form = (input && input.form) || document;
+    return form.querySelector('input[type="image"]') ||
+      document.querySelector('input[type="image"][src*="captcha"], img[src*="captcha"]');
   }
 
   // 頁面自己的送出按鈕（只找真的按鈕，不直接送表單）
@@ -103,7 +113,7 @@
     input.parentElement && input.parentElement.querySelector('.hpp-auto') && input.parentElement.querySelector('.hpp-auto').remove();
     const b = document.createElement('span');
     b.className = 'hpp-badge';
-    b.textContent = ' ← ' + price.toLocaleString() + ' → ' + offer.toLocaleString() + '　' + hint;
+    b.textContent = ' ← ' + (price ? price.toLocaleString() : '?') + ' → ' + (offer ? offer.toLocaleString() : '?') + '　' + hint;
     b.style.cssText = 'margin-left:6px;padding:2px 6px;border-radius:4px;background:#2e7d32;color:#fff;font:bold 12px sans-serif;';
     input.insertAdjacentElement('afterend', b);
     const lab = document.createElement('label');
@@ -196,38 +206,51 @@
     const input = findInput();
     if (!input && returnToShopIfGrabbing()) return; // 議價結果頁：回商店
     const price = findAskingPrice(input);
-    if ((!input || !price) && tries++ < 20) { setTimeout(start, 150); return; }
-    if (!input || !price) return;
+    const prefilled = input ? (parseInt(String(input.value).replace(/,/g, ''), 10) || 0) : 0;
+    if ((!input || (!price && !prefilled)) && tries++ < 20) { setTimeout(start, 150); return; }
+    if (!input) return;
+    if (!price && !prefilled) { target = input; badge(input, null, 0, '讀不到店主開價，請自己填價再送出（自動送出已略過）'); return; }
     target = input;
-    const cap = findCaptcha(input);
+    const cap = petCaptcha(input); // 一定要人點的驗證圖；Cloudflare 驗證由網站自己跑，腳本等它通過
     const btn = findSubmit(input);
-    const hint = cap ? '這頁有驗證，請自己完成驗證再送出'
+    const hint = cap ? '這頁有驗證圖，請自己完成驗證再送出'
       : btn ? (HOTKEY ? '按 ' + HOTKEY.toUpperCase() + ' 或 Enter 送出' : '按 Enter 送出')
-      : '找不到送出按鈕，請自己送出';
+      : '送出按鈕還不能按，等網站驗證…';
     // 頁面預設會放 0；只有你自己打了非 0 的數字才不蓋掉
-    let offer = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
-    if (!offer) { offer = floorHundreds(price); setValue(input, offer); }
+    let offer = prefilled;
+    if (!offer && price) { offer = floorHundreds(price); setValue(input, offer); }
     badge(input, price, offer, hint);
     timingBadge('議價頁就緒');
     // 驗證圖或送出按鈕捲到畫面正中間；出價欄取得焦點，按 Enter 就能送
     (cap || btn || input).scrollIntoView({ behavior: 'instant', block: 'center' });
     if (!cap) { try { input.focus({ preventScroll: true }); input.select && input.select(); } catch (err) {} }
 
-    // 自動按 Haggle：出價欄確認有數字、沒有任何驗證、有送出按鈕、開關開著、沒超過安全閥
-    if (autoOn() && !cap && btn && offer > 0 && !submitted) {
-      if (!autoQuotaOk()) {
-        badge(input, price, offer, '已連續自動議價太多次，改由你自己送出');
-        return;
-      }
-      setTimeout(() => {
-        const v = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
-        const b2 = findSubmit(input);
-        if (submitted || findCaptcha(input) || !b2 || v <= 0 || !autoOn()) return;
+    // 自動按 Haggle：等網站自己的驗證通過、送出按鈕變可按才按（最多等 15 秒）。驗證圖（點寵物）一定要你自己來。
+    if (autoOn() && !submitted) autoSubmit(input, price, offer);
+  })();
+
+  // 每 40 毫秒檢查：出價欄有數字、沒有驗證圖、Cloudflare 驗證欄位（若有）已填好、送出按鈕可按 → 按下去
+  function autoSubmit(input, price, offer) {
+    const t0 = Date.now();
+    const say = (msg) => badge(input, price, offer, msg);
+    const iv = setInterval(() => {
+      if (submitted) { clearInterval(iv); return; }
+      if (!autoOn()) { clearInterval(iv); return; }
+      const v = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
+      if (v <= 0) { clearInterval(iv); say('出價欄是空的，不自動送出，請自己填'); return; }
+      if (petCaptcha(input)) { clearInterval(iv); say('這頁有驗證圖，請自己完成驗證再送出'); return; }
+      const tok = document.querySelector('input[name="cf-turnstile-response"]');
+      const b = findSubmit(input);
+      if (b && !(tok && !tok.value)) {
+        clearInterval(iv);
+        if (!autoQuotaOk()) { say('這件商品已自動議價太多次（或全部合計過多），改由你自己送出'); return; }
         submitted = true;
         autoQuotaUse();
         try { const t = JSON.parse(sessionStorage.getItem('npt-timing') || 'null'); if (t) { t.submit = Date.now(); sessionStorage.setItem('npt-timing', JSON.stringify(t)); } } catch (e) {}
-        b2.click();
-      }, 60);
-    }
-  })();
+        b.click();
+        return;
+      }
+      if (Date.now() - t0 > 15000) { clearInterval(iv); say('等了 15 秒送出按鈕還是不能按（網站驗證沒過？），請自己處理'); }
+    }, 40);
+  }
 })();
