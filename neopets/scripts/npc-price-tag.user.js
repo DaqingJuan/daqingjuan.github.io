@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      4.7
+// @version      4.8
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）；NPC 商店頁另有補貨監視器：背景盯貨，白名單商品補貨時提醒並自動打開購買視窗
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -43,6 +43,8 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v4.8（放慢盯貨，避免被「補貨封鎖」）：盯貨間隔預設改 4～5 秒（原 2～3 秒），面板最低只能設 3 秒；舊的 2～3 秒設定一律作廢、改用新預設。
+//       原因：站方有「補貨封鎖」機制（短時間刷新商店太頻繁，帳號會暫時看到所有官方商店都是空的），2～3 秒一次有風險。
 // v4.7（提速）：
 //   - 補貨後不再重新載入整頁：直接把背景抓到的新庫存換進畫面、立刻點開購買視窗（省下約 1～3 秒）；抓不到商店表單才退回重新載入。
 //   - 盯貨間隔預設 2～3 秒（原 5～8 秒），面板可調到最低 1 秒；被限流（抓到的不是商店頁）時 15 秒後自動重試，連續 3 次才停。
@@ -824,18 +826,18 @@
   })();
 
   // ================= 補貨監視器（v4.0 併入） =================
-  // NPC 商店頁（type=shop）背景每 5～8 秒抓一次這間店，比對庫存。
+  // NPC 商店頁（type=shop）背景每 4～5 秒抓一次這間店，比對庫存。
   // 白名單商品新出現或庫存變多 → 響提示音、標題閃爍、桌面通知，並（預設）重新載入後自動點開該商品的購買確認視窗；
   // 網站自己的驗證通過、Yes 鈕可按後自動按 Yes（只是進議價頁，不是購買）。驗證本身腳本不碰。
   const WATCH = IS_SHOP && /[?&]type=shop\b/.test(location.search);
   if (WATCH) (function initWatcher() {
-    const KEY_CFG = "srw-config-v2"; // v4.7 預設間隔改 2～3 秒，換新的儲存名稱讓預設生效
+    const KEY_CFG = "srw-config-v3"; // v4.8 預設間隔改 4～5 秒，換新的儲存名稱讓預設生效（舊的 2～3 秒設定作廢）
     const KEY_LOG = "srw-restock-log-v1";
     const shopId = (location.search.match(/obj_type=(\d+)/) || [, "?"])[1];
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
     const timing = {}; // 各段時間點（毫秒時間戳），給議價頁顯示
-    const cfg = Object.assign({ minSec: 2, maxSec: 3, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
+    const cfg = Object.assign({ minSec: 4, maxSec: 5, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
     const saveCfg = () => jset(KEY_CFG, cfg);
     let navigating = false; // 命中後暫停盯貨（購買視窗開著）
 
@@ -889,7 +891,7 @@
         <button class="yes">驗證後自動按 Yes</button>
         <button class="test">測試音</button>
       </div>
-      <div class="row">間隔 <input type="number" class="mn" min="1" max="60" step="0.5"> ~ <input type="number" class="mx" min="1" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方限流（抓到的不是商店頁時會自動退避重試）">ⓘ</span></div>
+      <div class="row">間隔 <input type="number" class="mn" min="3" max="60" step="0.5"> ~ <input type="number" class="mx" min="3" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方「補貨封鎖」（所有官方商店變空）或限流，最低 3 秒">ⓘ</span></div>
       <div class="row wlinfo"></div>
       <div class="log"></div>
     </div>`;
@@ -920,7 +922,7 @@
     $(".yes").onclick = () => { cfg.autoYes = !cfg.autoYes; saveCfg(); refreshButtons(); };
     $(".test").onclick = () => { ding(2); desktopNotify("測試通知"); };
     $(".mn").onchange = $(".mx").onchange = () => {
-      cfg.minSec = Math.max(1, +$(".mn").value || 2);
+      cfg.minSec = Math.max(3, +$(".mn").value || 4);
       cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || cfg.minSec + 1);
       saveCfg(); refreshButtons();
     };
