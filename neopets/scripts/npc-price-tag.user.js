@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      4.3
+// @version      4.6
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）；NPC 商店頁另有補貨監視器：背景盯貨，白名單商品補貨時提醒並自動打開購買視窗
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -43,6 +43,18 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v4.6：修正「利潤 1 萬以上商品出現卻沒自動搶」：非手動模式下，只要搶貨清單有達標商品（不論是補貨偵測、刷新頁面或行情稍後才查到）都自動搶，
+//       最值錢的先搶，白名單優先；之前一般載入的頁面只搶白名單。另修正「白名單」模式會把利潤 1 萬以上商品也算進去的錯誤（現在只看白名單）。
+//       手動模式不變：只提醒，按 Q 才搶第一順位。
+// v4.5：自動搶完按「上一頁」回到商店，會接著搶下一件達標商品（剛搶過的那一件 3 分鐘內跳過，不會在同一件上無限迴圈）；
+//       取代 v4.4 的「120 秒整體冷卻」。搭配「議價自動填價」v1.5：議價結果出來後自動點店主圖片回到這間商店，接著搶下一件。
+//       安全上限：10 分鐘內最多自動搶 10 件。瀏覽器把上一頁「原樣凍結還原」時，會自動重新載入再接著搶。
+// v4.4：修正「有利潤商品沒有自動搶」：
+//   - 補貨偵測不再只看白名單：搶貨模式選「利潤 5 萬／1 萬以上」時，任何補貨都會重新載入、用最新行情判斷，有達標商品就響叮咚、打開購買視窗、
+//     等網站驗證通過後自動按 Yes；沒達標就不動作。（有已存行情、確定都沒利潤的補貨不會重新載入）
+//   - 用 Q 或清單「去買」打開購買視窗時，也會等驗證通過後自動按 Yes（面板「驗證後自動按 Yes」可關）。
+//   - 防迴圈：自動搶完按「上一頁」回到商店，120 秒內不會再自動搶；補貨後的自動搶冷卻 15 秒。
+//   - 購買視窗被你取消後，盯貨自動恢復。
 // v4.3：拿掉內建白名單（原本約 460 項），一開始是空的，自己在左下角面板新增；之前已經在面板存過的白名單不受影響。
 // v4.2：搶貨模式多一項「手動（按 Q 才搶）」：補貨只提醒＋重新載入，不自動打開購買視窗，按 Q 才打開第一順位（利潤 1 萬以上、由高到低）。
 // v4.1：搶貨清單新增三種模式（白名單／利潤 5 萬以上／利潤 1 萬以上，預設 1 萬），清單和商店頁面一律依利潤由高到低排序，第一個最值錢。
@@ -105,11 +117,16 @@
 
   // 補貨命中後重新載入：載入後左下角清單那次提示音不重複響（標題閃爍照常）
   const PENDING_KEY = "npt-pending-hit";
-  let suppressAlert = false;
+  let suppressAlert = false, pendingKind = null; // pendingKind：這次載入是哪種補貨重新載入的（wl＝白名單已響過提示音；profit＝利潤判斷）
   try {
     const p = JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null");
-    if (p && Date.now() - p.t < 120000) suppressAlert = true;
+    if (p && Date.now() - p.t < 120000) { pendingKind = p.k || "wl"; suppressAlert = pendingKind === "wl"; }
     sessionStorage.removeItem(PENDING_KEY);
+  } catch {}
+  // 從議價頁按「上一頁」回來：當成補貨後重新載入處理，接著搶下一件
+  try {
+    const nav = performance.getEntriesByType("navigation")[0];
+    if (pendingKind === null && nav && nav.type === "back_forward" && Date.now() - (+sessionStorage.getItem("npt-last-grab") || 0) < 600000) pendingKind = "profit";
   } catch {}
 
   // 提示音：輕柔的「叮咚」（正弦波、音量低、尾音淡出）。白名單響兩輪，很可以買響一輪。
@@ -600,11 +617,15 @@
   // 視窗裡的驗證和確認都由你自己按，腳本不會自動送出。
   let topEl = null;
   let wlOpen = false;
+  let lastDeals = [];
+  let onDeals = null;   // 補貨監視器掛上：每次算出搶貨清單就呼叫（自動搶用）
+  let afterOpen = null; // 補貨監視器掛上：購買視窗被打開後呼叫（自動按 Yes、暫停盯貨用）
   const openItem = (el) => {
     if (!el) return;
     el.scrollIntoView({ behavior: "instant", block: "center" });
     el.classList.remove("npt-deal-flash"); void el.offsetWidth; el.classList.add("npt-deal-flash");
     (el.closest("a") || el).click();
+    if (afterOpen) { try { afterOpen(el); } catch {} }
   };
   function dealsPanel(cells, cache) {
     if (!IS_SHOP) return;
@@ -619,7 +640,7 @@
       const hit = cache[c.key];
       const wl = isWl(c.name);
       const gain = hit && hit.v != null && c.shopPrice ? hit.v - c.shopPrice : null;
-      const thr = MODE_MIN[prefs.mode] ?? PROFIT_GOOD;
+      const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD; // 白名單模式 = null（只看白名單，不看利潤）
       const ok = wl || (thr != null && gain != null && gain >= thr && !(prefs.hideHts && hit.s === "hts"));
       if (!ok) {
         if (prefs.focusMode && hit) c.card?.classList.add("npt-dim"); // 還沒查到價的不淡化
@@ -640,6 +661,8 @@
     // 商店頁面上的順序也照利潤高到低排（第一個 = 最值錢）
     if (prefs.focusMode) deals.forEach((d, i) => { if (d.c.card) d.c.card.style.order = String(-1000 + i); });
     topEl = deals.length ? deals[0].c.el : null;
+    lastDeals = deals;
+    if (onDeals) { try { onDeals(deals); } catch {} }
 
     document.querySelector(".npt-deals")?.remove();
     const box = document.createElement("div");
@@ -816,7 +839,10 @@
         const name = (img && img.dataset.name) || (el.querySelector("b") || {}).textContent || "";
         const stockTxt = [...el.querySelectorAll(".item-stock")].map((p) => p.textContent).join(" ");
         const m = stockTxt.match(/(\d[\d,]*)\s+in stock/i);
-        return { name: name.trim(), price: (img && img.dataset.price) || "", stock: m ? parseInt(m[1].replace(/,/g, ""), 10) : 0 };
+        return {
+          name: name.trim(), price: (img && img.dataset.price) || "", priceNum: num(img && img.dataset.price),
+          img: imgIdOf(img && img.getAttribute("style")), stock: m ? parseInt(m[1].replace(/,/g, ""), 10) : 0,
+        };
       }).filter((i) => i.name);
     }
     function desktopNotify(msg) {
@@ -931,35 +957,115 @@
         }
       }, 100);
     }
+    // 購買視窗被打開（自動搶、按 Q、清單「去買」都算）：暫停盯貨、縮小面板、驗證後自動按 Yes；
+    // 視窗被你取消（關掉）的話，盯貨自動恢復。
+    afterOpen = () => {
+      navigating = true;
+      refreshButtons();
+      setSt("已打開購買視窗：完成驗證後自動按 Yes", "#c0392b");
+      box.classList.add("min"); // 縮小面板，避免蓋住購買視窗的按鈕
+      if (cfg.autoYes) autoConfirm();
+      const t0 = Date.now();
+      const iv = setInterval(() => {
+        const pop = document.getElementById("confirmPurchasePopup");
+        if (Date.now() - t0 < 1500) return;
+        if (!pop || getComputedStyle(pop).display === "none") {
+          clearInterval(iv);
+          if (navigating) { navigating = false; refreshButtons(); setSt("盯貨中", "#27ae60"); addLog("購買視窗已關閉，恢復盯貨"); schedule(0); }
+        }
+      }, 400);
+    };
+
+    // 防迴圈：剛搶過的商品 3 分鐘內跳過（按「上一頁」回來會接著搶下一件，不會在同一件上無限迴圈）
+    const LAST_GRAB = "npt-last-grab", GRABBED = "npt-grabbed";
+    const grabbedMap = () => { try { return JSON.parse(sessionStorage.getItem(GRABBED) || "{}"); } catch { return {}; } };
+    const recentlyGrabbed = (name) => { const t = grabbedMap()[norm(name)]; return !!t && Date.now() - t < 180000; };
+    const markGrab = (name) => {
+      const m = grabbedMap(); m[norm(name)] = Date.now();
+      try { sessionStorage.setItem(GRABBED, JSON.stringify(m)); sessionStorage.setItem(LAST_GRAB, String(Date.now())); } catch {}
+    };
+    let grabbed = false, skipLogged = false;
+    // 安全上限：10 分鐘內最多自動搶 10 件（行情是 itemdb 的參考價，萬一判斷偏差也不會一路買下去）
+    const GRAB_TIMES = "npt-grab-times";
+    const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
+    function grab(el, name, why) {
+      grabbed = true; markGrab(name);
+      try {
+        const a = recentGrabs(); a.push(Date.now()); sessionStorage.setItem(GRAB_TIMES, JSON.stringify(a));
+        sessionStorage.setItem("npt-shop-url", location.href); // 議價頁結果出來後，回這間商店用
+      } catch {}
+      addLog(`自動搶：${name}（${why}）`);
+      openItem(el); // afterOpen 會接手：暫停盯貨、驗證後自動按 Yes
+    }
+
+    // 搶貨清單（含最新行情）每次算好就會呼叫這裡：
+    //   非手動模式：只要有達標商品（補貨偵測、刷新頁面、行情稍後才查到都算）就自動搶最值錢的，白名單優先；剛搶過的跳過
+    //   手動模式：補貨後只提醒，按 Q 才搶第一順位
+    onDeals = (deals) => {
+      if (grabbed || navigating || !deals.length) return;
+      const avail = deals.filter((d) => !recentlyGrabbed(d.c.name)); // 剛搶過的先跳過，接著搶下一件
+      if (!avail.length) {
+        if (!skipLogged) { skipLogged = true; addLog("達標商品剛搶過，這次不重複搶（按 Q 可手動搶）"); }
+        return;
+      }
+      const restock = pendingKind !== null;
+      const wlDeal = avail.find((d) => d.wl);
+      const target = wlDeal || avail[0]; // 白名單優先，其次最值錢的達標商品（avail 已依利潤排序）
+      if (!target) return;
+      // 白名單／很可以買 dealsPanel 已經響過；白名單補貨在重新載入前也已響過。其餘達標商品在這裡補一次提醒。
+      const needAlert = pendingKind !== "wl" && !(target.wl || target.hot);
+      if (prefs.mode === "manual") {
+        if (restock && needAlert) { grabbed = true; alertTone(false); flashTitle("有利潤商品 " + target.c.name); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); addLog("手動模式：有達標商品，按 Q 搶第一順位"); }
+        return;
+      }
+      if (!cfg.autoOpen) return;
+      if (recentGrabs().length >= 10) { addLog("10 分鐘內已自動搶 10 件，達上限，不再自動搶"); grabbed = true; return; }
+      if (needAlert) { alertTone(false); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); }
+      $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${target.c.name.replace(/</g, "&lt;")}</div>`;
+      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"));
+    };
+
     function hitAlert(hits, initial) {
       $(".hits").innerHTML = hits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${h.name.replace(/</g, "&lt;")} ×${h.stock}（${h.price} NP）</div>`).join("");
       const msg = hits.map((h) => `${h.name} ×${h.stock}`).join("、");
       addLog("命中 " + msg);
-      // 背景偵測到的補貨：馬上提醒。載入頁面時就有的貨，提示音由左下角清單那邊響，這裡不重複。
-      if (!initial) { alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg); }
-      if (prefs.mode === "manual") {
-        // 手動模式：只提醒，不自動打開購買視窗；重新載入讓畫面是最新的，之後按 Q 搶第一順位
-        if (!initial && !navigating) { navigating = true; setSt("補貨了，重新載入頁面…按 Q 搶第一順位", "#c0392b"); location.reload(); }
-        return;
-      }
-      if (!cfg.autoOpen || navigating) return;
-      const first = hits[0];
-      const live = findLiveItem(first.name);
-      if (live) {
+      // 載入頁面時就有的貨：提示音和自動搶都交給左下角清單那邊（onDeals）處理，這裡只記錄。
+      if (initial) return;
+      // 背景偵測到的白名單補貨：馬上提醒。
+      alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg);
+      if (navigating) return;
+      const reload = (k, text) => {
         navigating = true;
-        refreshButtons();
-        setSt("已打開購買視窗：完成驗證後自動按 Yes", "#c0392b");
-        addLog("打開購買視窗：" + first.name + "（盯貨已暫停，按「繼續盯貨」恢復）");
-        box.classList.add("min"); // 縮小面板，避免蓋住購買視窗的按鈕
-        openItem(live);
-        if (cfg.autoYes) autoConfirm();
-      } else if (!initial) {
-        // 畫面還是舊的：重新載入後再點開
-        navigating = true;
-        try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: first.name, t: Date.now() })); } catch {}
-        setSt("補貨了，重新載入頁面…", "#c0392b");
+        try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: hits[0].name, t: Date.now(), k })); } catch {}
+        setSt(text, "#c0392b");
         location.reload();
-      }
+      };
+      if (prefs.mode === "manual") { reload("wl", "補貨了，重新載入頁面…按 Q 搶第一順位"); return; }
+      if (!cfg.autoOpen) return;
+      const live = findLiveItem(hits[0].name);
+      if (live && !recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨"); // 畫面上本來就有這個商品：直接點開
+      else reload("wl", "補貨了，重新載入頁面…");
+    }
+
+    // 補貨了但沒有白名單商品：搶貨模式看利潤的話，重新載入用最新行情判斷（已存的行情確定都沒利潤就不用）
+    function mayQualify(changed) {
+      const cache = loadCache();
+      const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
+      return changed.some((it) => {
+        const h = cache[it.name + "|" + (it.img || "")] || cache[it.name + "|"];
+        if (!h) return true;                 // 沒存過行情：保險起見檢查
+        if (h.v == null || !it.priceNum) return false;
+        if (prefs.hideHts && h.s === "hts") return false;
+        return thr != null && h.v - it.priceNum >= thr;
+      });
+    }
+    function profitRestock(changed) {
+      if (prefs.mode === "wl" || navigating) return;
+      if (!mayQualify(changed)) { addLog("補貨：已存行情都沒達標，不重新載入"); return; }
+      navigating = true;
+      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k: "profit" })); } catch {}
+      setSt("補貨了，重新載入檢查利潤商品…", "#c0392b");
+      location.reload();
     }
 
     // ---------- 主迴圈 ----------
@@ -995,7 +1101,7 @@
             recordRestock(); showSummary();
             addLog(`補貨偵測：${changed.length} 項變動`);
             const hits = changed.filter((i) => wlSet.has(norm(i.name)));
-            if (hits.length) hitAlert(hits, false);
+            if (hits.length) hitAlert(hits, false); else profitRestock(changed);
           }
         }
         prev = cur;
@@ -1024,6 +1130,13 @@
       worker = new Worker(URL.createObjectURL(blob));
       worker.onmessage = tick;
     } catch { worker = null; }
+    // 瀏覽器把上一頁「原樣凍結還原」（腳本不會重跑、畫面是舊的）：重新載入，並接著搶下一件
+    window.addEventListener("pageshow", (e) => {
+      if (!e.persisted) return;
+      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k: "profit" })); } catch {}
+      location.reload();
+    });
     schedule(0);
+    if (lastDeals.length) onDeals(lastDeals); // 左下角清單在這之前已經算好的話，補跑一次
   })();
 })();
