@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.5
+// @version      1.6
 // @description  NPC shop haggle page: prefill the offer box with the asking price rounded down to the hundreds (87,333 -> 87,300); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -18,6 +18,8 @@
 // v1.2：頁面一載入就填（不等圖片廣告載完）；自動把驗證圖捲到畫面正中間，滑鼠直接點寵物就送出；
 //       綠色標籤提示「點寵物送出」。送出一定要你自己點驗證圖，腳本不會代按。
 // v1.3：議價頁沒有驗證時，按 Q 直接送出；出價欄自動取得焦點，按 Enter 也能送出。
+// v1.6（提速＋計時）：自動送出的等待從 300 毫秒縮到 60 毫秒；左下角顯示各段花的時間
+//       （偵測→開窗→按 Yes→議價頁就緒→送出，需搭配「NPC 商店行情標籤」v4.7），結果頁另外顯示店主回的那句話，用來找還慢在哪、為什麼沒搶到。
 // v1.5：搭配「NPC 商店行情標籤」v4.5 的自動搶：議價結果出來（頁面沒有出價欄）後，1.5 秒自動點店主圖片的連結回到剛才那間商店，
 //       商店頁會接著搶下一件達標商品。橫幅可按「取消」（這次不回去）或「不再自動回」。只在 10 分鐘內有自動搶過才會動作；
 //       議價中途（還有出價欄的頁面）不會動。
@@ -130,6 +132,35 @@
     btn.click();
   }, true);
 
+  // 計時顯示：從商店頁偵測補貨開始，每一段花了多久（資料來自行情標籤寫在 sessionStorage 的 npt-timing）
+  function timingBadge(label, extra) {
+    let t = null;
+    try { t = JSON.parse(sessionStorage.getItem('npt-timing') || 'null'); } catch (e) {}
+    if (!t || !t.open || !t.yes || Date.now() - t.yes > 120000) return;
+    const now = Date.now();
+    const f = (a, b) => (a && b ? ((b - a) / 1000).toFixed(1) + 's' : '–');
+    let txt = '⏱ ';
+    if (t.detect) txt += '偵測→開窗 ' + f(t.detect, t.open) + '｜';
+    txt += '開窗→按Yes ' + f(t.open, t.yes) + '｜按Yes→' + label + ' ' + f(t.yes, now);
+    if (t.detect) txt += '｜共 ' + f(t.detect, now);
+    if (extra) txt += '\n' + extra;
+    let el = document.querySelector('.hpp-timing');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'hpp-timing';
+      el.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;max-width:360px;white-space:pre-wrap;background:#222c;color:#fff;padding:5px 9px;border-radius:7px;font:12px/1.4 sans-serif;';
+      (document.body || document.documentElement).appendChild(el);
+    }
+    el.textContent = txt;
+    try { t.ready = t.ready || now; sessionStorage.setItem('npt-timing', JSON.stringify(t)); } catch (e) {}
+  }
+  // 結果頁上店主說的那句話（成交、價格太低、賣完了、驗證失敗…），顯示出來方便判斷為什麼沒搶到
+  function resultText() {
+    const lines = (document.body ? document.body.innerText : '').split('\n').map(x => x.trim()).filter(Boolean);
+    const hit = lines.find(x => /thank|sold out|cannot|can't|won't|sorry|unable|verify|accept|offer|not enough|afford/i.test(x) && x.length < 200);
+    return hit ? '結果：' + hit : '';
+  }
+
   // 自動搶流程：議價結果頁（沒有出價欄）→ 點店主圖片的連結回原本那間商店，商店頁接著搶下一件
   let returning = false;
   function returnToShopIfGrabbing() {
@@ -141,6 +172,7 @@
     try { on = localStorage.getItem('hpp-auto-return') !== '0'; } catch (e) {}
     if (!on) return false;
     returning = true;
+    timingBadge('結果頁', resultText());
     const id = (shop.match(/obj_type=(\d+)/) || [])[1];
     const links = [...document.querySelectorAll('a[href*="objects.phtml"]')]
       .filter(a => /type=shop/.test(a.href) && (!id || new RegExp('obj_type=' + id + '(&|$)').test(a.href)));
@@ -176,6 +208,7 @@
     let offer = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
     if (!offer) { offer = floorHundreds(price); setValue(input, offer); }
     badge(input, price, offer, hint);
+    timingBadge('議價頁就緒');
     // 驗證圖或送出按鈕捲到畫面正中間；出價欄取得焦點，按 Enter 就能送
     (cap || btn || input).scrollIntoView({ behavior: 'instant', block: 'center' });
     if (!cap) { try { input.focus({ preventScroll: true }); input.select && input.select(); } catch (err) {} }
@@ -192,8 +225,9 @@
         if (submitted || findCaptcha(input) || !b2 || v <= 0 || !autoOn()) return;
         submitted = true;
         autoQuotaUse();
+        try { const t = JSON.parse(sessionStorage.getItem('npt-timing') || 'null'); if (t) { t.submit = Date.now(); sessionStorage.setItem('npt-timing', JSON.stringify(t)); } } catch (e) {}
         b2.click();
-      }, 300);
+      }, 60);
     }
   })();
 })();

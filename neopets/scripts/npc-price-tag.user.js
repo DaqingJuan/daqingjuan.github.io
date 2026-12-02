@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      4.6
+// @version      4.7
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）；NPC 商店頁另有補貨監視器：背景盯貨，白名單商品補貨時提醒並自動打開購買視窗
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -43,6 +43,11 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v4.7（提速）：
+//   - 補貨後不再重新載入整頁：直接把背景抓到的新庫存換進畫面、立刻點開購買視窗（省下約 1～3 秒）；抓不到商店表單才退回重新載入。
+//   - 盯貨間隔預設 2～3 秒（原 5～8 秒），面板可調到最低 1 秒；被限流（抓到的不是商店頁）時 15 秒後自動重試，連續 3 次才停。
+//   - 驗證後按 Yes 的偵測從 100 毫秒縮到 25 毫秒。網站自己的 Cloudflare 驗證那段不碰，也不提前取憑證。
+//   - 計時紀錄：偵測→開窗→按 Yes→議價頁載入→送出，每段花幾秒，顯示在議價頁左下角（搭配議價自動填價 v1.6），用來找還慢在哪。
 // v4.6：修正「利潤 1 萬以上商品出現卻沒自動搶」：非手動模式下，只要搶貨清單有達標商品（不論是補貨偵測、刷新頁面或行情稍後才查到）都自動搶，
 //       最值錢的先搶，白名單優先；之前一般載入的頁面只搶白名單。另修正「白名單」模式會把利潤 1 萬以上商品也算進去的錯誤（現在只看白名單）。
 //       手動模式不變：只提醒，按 Q 才搶第一順位。
@@ -824,12 +829,13 @@
   // 網站自己的驗證通過、Yes 鈕可按後自動按 Yes（只是進議價頁，不是購買）。驗證本身腳本不碰。
   const WATCH = IS_SHOP && /[?&]type=shop\b/.test(location.search);
   if (WATCH) (function initWatcher() {
-    const KEY_CFG = "srw-config-v1";
+    const KEY_CFG = "srw-config-v2"; // v4.7 預設間隔改 2～3 秒，換新的儲存名稱讓預設生效
     const KEY_LOG = "srw-restock-log-v1";
     const shopId = (location.search.match(/obj_type=(\d+)/) || [, "?"])[1];
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
-    const cfg = Object.assign({ minSec: 5, maxSec: 8, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
+    const timing = {}; // 各段時間點（毫秒時間戳），給議價頁顯示
+    const cfg = Object.assign({ minSec: 2, maxSec: 3, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
     const saveCfg = () => jset(KEY_CFG, cfg);
     let navigating = false; // 命中後暫停盯貨（購買視窗開著）
 
@@ -883,7 +889,7 @@
         <button class="yes">驗證後自動按 Yes</button>
         <button class="test">測試音</button>
       </div>
-      <div class="row">間隔 <input type="number" class="mn" min="4" max="60"> ~ <input type="number" class="mx" min="4" max="120"> 秒</div>
+      <div class="row">間隔 <input type="number" class="mn" min="1" max="60" step="0.5"> ~ <input type="number" class="mx" min="1" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方限流（抓到的不是商店頁時會自動退避重試）">ⓘ</span></div>
       <div class="row wlinfo"></div>
       <div class="log"></div>
     </div>`;
@@ -914,8 +920,8 @@
     $(".yes").onclick = () => { cfg.autoYes = !cfg.autoYes; saveCfg(); refreshButtons(); };
     $(".test").onclick = () => { ding(2); desktopNotify("測試通知"); };
     $(".mn").onchange = $(".mx").onchange = () => {
-      cfg.minSec = Math.max(4, +$(".mn").value || 5);
-      cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || cfg.minSec + 3);
+      cfg.minSec = Math.max(1, +$(".mn").value || 2);
+      cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || cfg.minSec + 1);
       saveCfg(); refreshButtons();
     };
 
@@ -949,17 +955,22 @@
         if (!btn.disabled) {
           clearInterval(iv);
           addLog("驗證已通過，自動按 Yes");
+          timing.yes = Date.now();
+          try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
           btn.click();
         } else if (Date.now() - t0 > 60000) {
           clearInterval(iv);
           setSt("驗證沒自動通過，請手動處理", "#c0392b");
           addLog("等驗證超過 60 秒，已放棄自動按 Yes");
         }
-      }, 100);
+      }, 25);
     }
     // 購買視窗被打開（自動搶、按 Q、清單「去買」都算）：暫停盯貨、縮小面板、驗證後自動按 Yes；
     // 視窗被你取消（關掉）的話，盯貨自動恢復。
     afterOpen = () => {
+      timing.open = Date.now();
+      if (Date.now() - (timing.detect || 0) > 60000) delete timing.detect; // 不是補貨偵測觸發的（按 Q／去買），不算偵測時間
+      delete timing.yes;
       navigating = true;
       refreshButtons();
       setSt("已打開購買視窗：完成驗證後自動按 Yes", "#c0392b");
@@ -1025,7 +1036,7 @@
       grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"));
     };
 
-    function hitAlert(hits, initial) {
+    function hitAlert(hits, initial, fresh) {
       $(".hits").innerHTML = hits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${h.name.replace(/</g, "&lt;")} ×${h.stock}（${h.price} NP）</div>`).join("");
       const msg = hits.map((h) => `${h.name} ×${h.stock}`).join("、");
       addLog("命中 " + msg);
@@ -1034,20 +1045,41 @@
       // 背景偵測到的白名單補貨：馬上提醒。
       alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg);
       if (navigating) return;
-      const reload = (k, text) => {
-        navigating = true;
-        try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: hits[0].name, t: Date.now(), k })); } catch {}
-        setSt(text, "#c0392b");
-        location.reload();
-      };
-      if (prefs.mode === "manual") { reload("wl", "補貨了，重新載入頁面…按 Q 搶第一順位"); return; }
-      if (!cfg.autoOpen) return;
+      if (prefs.mode === "manual") {
+        if (fresh) { runSoon(); setSt("補貨了，按 Q 搶第一順位", "#c0392b"); }
+        else reloadFor("wl", "補貨了，重新載入頁面…按 Q 搶第一順位");
+        return;
+      }
+      if (!cfg.autoOpen) { if (fresh) runSoon(); return; }
       const live = findLiveItem(hits[0].name);
-      if (live && !recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨"); // 畫面上本來就有這個商品：直接點開
-      else reload("wl", "補貨了，重新載入頁面…");
+      if (live) { if (!recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨"); } // 畫面上已有這個商品（含剛換進來的）：直接點開
+      else reloadFor("wl", "補貨了，重新載入頁面…");
     }
 
-    // 補貨了但沒有白名單商品：搶貨模式看利潤的話，重新載入用最新行情判斷（已存的行情確定都沒利潤就不用）
+    function reloadFor(k, text) {
+      navigating = true;
+      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k })); } catch {}
+      setSt(text, "#c0392b");
+      location.reload();
+    }
+    // 不重新載入：把背景抓到的最新商品列表（新庫存、新購買連結）直接換進畫面，省下整頁載入的 1～3 秒。
+    // 商品在 <form name="items_for_sale"> 裡（售罄時只有一行售罄訊息，補貨後換成商品）。
+    function refreshLive(doc) {
+      try {
+        const liveForm = document.querySelector('form[name="items_for_sale"]');
+        const newForm = doc.querySelector('form[name="items_for_sale"]');
+        if (!liveForm || !newForm || !newForm.querySelector(".shop-item")) return false;
+        liveForm.innerHTML = newForm.innerHTML;
+        return true;
+      } catch { return false; }
+    }
+    // 換進新商品後，立刻讓行情標籤／搶貨清單用新畫面重算（它正在查價的話等一下再算）
+    function runSoon(tries) {
+      if (!running) { run(); return; }
+      if ((tries || 0) < 30) setTimeout(() => runSoon((tries || 0) + 1), 100);
+    }
+
+    // 補貨了但沒有白名單商品：搶貨模式看利潤的話，用最新行情判斷（已存的行情確定都沒利潤就不用）
     function mayQualify(changed) {
       const cache = loadCache();
       const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
@@ -1059,17 +1091,21 @@
         return thr != null && h.v - it.priceNum >= thr;
       });
     }
-    function profitRestock(changed) {
-      if (prefs.mode === "wl" || navigating) return;
-      if (!mayQualify(changed)) { addLog("補貨：已存行情都沒達標，不重新載入"); return; }
-      navigating = true;
-      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k: "profit" })); } catch {}
-      setSt("補貨了，重新載入檢查利潤商品…", "#c0392b");
-      location.reload();
+    function handleRestock(changed, hits, doc) {
+      if (navigating) return;
+      const wantProfit = prefs.mode !== "wl" && mayQualify(changed);
+      if (!hits.length && !wantProfit) { if (prefs.mode !== "wl") addLog("補貨：已存行情都沒達標，不處理"); return; }
+      const fresh = refreshLive(doc);
+      if (hits.length) { hitAlert(hits, false, fresh); return; }
+      if (fresh) {
+        pendingKind = "profit"; grabbed = false; skipLogged = false; // 這是補貨觸發的：利潤判斷通過就自動搶（手動模式只提醒）
+        setSt("補貨了，用最新行情判斷…", "#c0392b");
+        runSoon();
+      } else reloadFor("profit", "補貨了，重新載入檢查利潤商品…");
     }
 
     // ---------- 主迴圈 ----------
-    let prev = null, polling = false;
+    let prev = null, polling = false, failStreak = 0, backoffMs = 0;
     async function poll() {
       if (polling || navigating || !cfg.running) return;
       polling = true;
@@ -1080,12 +1116,20 @@
         const items = parseShop(doc);
         const isShopPage = !!(doc.querySelector('form[name="items_for_sale"]') || doc.querySelector(".soldOutMessage"));
         if (!res.ok || !isShopPage) {
+          failStreak++;
+          if (failStreak < 3) {
+            backoffMs = 15000; // 可能被限流：15 秒後再試
+            setSt(`抓到的不是商店頁（HTTP ${res.status}），15 秒後重試（${failStreak}/3）`, "#e67e22");
+            addLog(`抓到的不是商店頁（HTTP ${res.status}），退避 15 秒`);
+            return;
+          }
           cfg.running = false; saveCfg(); refreshButtons();
-          setSt("已停止：抓到的不是商店頁（登出、限流或驗證？）HTTP " + res.status, "#c0392b");
+          setSt("已停止：連續 3 次抓到的不是商店頁（登出、限流或驗證？）HTTP " + res.status, "#c0392b");
           addLog("停止：回傳內容不是商店頁，請手動重新整理檢查");
           alertTone(false);
           return;
         }
+        failStreak = 0;
         const cur = new Map(items.map((i) => [norm(i.name), i]));
         if (prev === null) {
           const have = items.filter((i) => wlSet.has(norm(i.name)) && i.stock > 0);
@@ -1098,10 +1142,11 @@
             if (!old || it.stock > old.stock) changed.push(it);
           }
           if (changed.length) {
+            timing.detect = Date.now();
             recordRestock(); showSummary();
             addLog(`補貨偵測：${changed.length} 項變動`);
             const hits = changed.filter((i) => wlSet.has(norm(i.name)));
-            if (hits.length) hitAlert(hits, false); else profitRestock(changed);
+            handleRestock(changed, hits, doc);
           }
         }
         prev = cur;
@@ -1124,7 +1169,7 @@
       if (worker) { worker.postMessage(wait); return; }
       timeoutId = setTimeout(tick, wait);
     }
-    async function tick() { await poll(); schedule(); }
+    async function tick() { await poll(); const w = backoffMs || null; backoffMs = 0; schedule(w); }
     try {
       const blob = new Blob(["onmessage=e=>setTimeout(()=>postMessage(1),e.data)"], { type: "application/javascript" });
       worker = new Worker(URL.createObjectURL(blob));
