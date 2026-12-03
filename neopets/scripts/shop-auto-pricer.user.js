@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.9
+// @version      1.9.1
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設；原價跟 itemdb 差太多的先不填，可一鍵查商店精靈確認。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -20,6 +20,7 @@
 // - 黃色列有「精靈查 8 次」：查商店精靈 8 次列出最低幾家，核對後可以按「用精靈價」改用精靈最低價套同一個規則
 // - v1.5：精靈查完下面多一個「自己定價」輸入格，打數字按填入（或 Enter）就填進那件商品的價格欄
 // - v1.4：進商店頁發現沒標價（0 NP）的新上架商品，自動照目前規則填好價格（只填不送出），也有「只定沒標價的」按鈕
+// - v1.9.1：價值標籤預設改為關閉（行情顯示交給獨立腳本「物品行情顯示」，兩邊同時開會每件商品出現兩個標籤）；要用的話在面板勾選「顯示 itemdb 價值標籤」。
 // - v1.9：每件商品旁多一個 itemdb 價值標籤（市價、你標的價、差幾 %，連結到 itemdb），可取代 Karla 的價格顯示腳本在這頁的用途。
 //   查價失敗會自動重試 3 次、不把失敗存起來；「查不到行情」和「查價失敗」分開顯示；面板有「重新查價」鈕。
 //   只存「有價格」的結果（1 小時），不會像舊腳本那樣把失敗當成價格 0 存 24 小時，整排顯示「?」。
@@ -50,7 +51,7 @@
     gapOn: true,         // 原價跟 itemdb 差太多先不填
     gapPct: 20,          // 差幾 % 算太多
     wzRounds: 6,         // 「精靈查」每件查幾次
-    valTags: true,       // 每件商品旁顯示 itemdb 價值標籤
+    valTags: false,      // 每件商品旁顯示 itemdb 價值標籤（預設關：行情顯示交給「物品行情顯示」腳本）
   };
   const cfg = (() => { try { return { ...DEFAULTS, ...JSON.parse(GM_getValue(CFG_KEY, "{}")) }; } catch { return { ...DEFAULTS }; } })();
   const saveCfg = () => GM_setValue(CFG_KEY, JSON.stringify(cfg));
@@ -249,7 +250,7 @@
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.9</h3>
+    <h3>🏷️ 商店自動定價 1.9.1</h3>
     <div class="rowz vrow">
       <label><input type="checkbox" data-k="valTags">顯示 itemdb 價值標籤</label>
       <button type="button" class="vre">重新查價</button>

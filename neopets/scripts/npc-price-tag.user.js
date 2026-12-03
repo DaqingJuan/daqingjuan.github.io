@@ -1,19 +1,13 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      4.9
-// @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）；NPC 商店頁另有補貨監視器：背景盯貨，白名單商品補貨時提醒並自動打開購買視窗
+// @version      5.0
+// @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
 // @match        https://www.neopets.com/halloween/garage.phtml*
-// @match        https://www.neopets.com/island/tradingpost.phtml*
 // @match        https://www.neopets.com/winter/igloo.phtml*
 // @match        https://www.neopets.com/winter/igloo2.phtml*
-// @match        https://www.neopets.com/thriftshoppe/*
-// @match        https://www.neopets.com/donations.phtml*
-// @match        https://www.neopets.com/inventory.phtml*
-// @match        https://www.neopets.com/auctions.phtml*
-// @match        https://www.neopets.com/genie.phtml*
 // @match        https://www.neopets.com/island/kitchen.phtml*
 // @match        https://www.neopets.com/winter/snowfaerie.phtml*
 // @match        https://www.neopets.com/halloween/esophagor.phtml*
@@ -43,6 +37,8 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.0（拆分）：背包、保險箱、拍賣場、交易站、二手店、Money Tree 這些「只要看行情」的頁面交給獨立腳本「物品行情顯示」（全站純顯示，含拍賣價差、交易站總價、快速存放），
+//       這支只留要比較「店價 vs 市價」的搶貨頁面：NPC 商店、閣樓、隱密塔、車庫拍賣、索禮任務。功能本身沒變，只是少了那幾個頁面的 @match，免得兩支腳本在同一件物品上重複標價。
 // v4.9（每小時搶貨上限）：右下角面板新增「每小時最多搶 N 件」（預設 5 件，可自己調），所有自動搶（白名單補貨、利潤達標）都算，
 //       用 Tampermonkey 儲存、跨分頁共用，滿了就暫停自動搶並在紀錄裡寫原因（按 Q／去買的手動搶不受限）。原有「10 分鐘最多 10 件」保留。
 // v4.8（放慢盯貨，避免被「補貨封鎖」）：盯貨間隔預設改 4～5 秒（原 2～3 秒），面板最低只能設 3 秒；舊的 2～3 秒設定一律作廢、改用新預設。
