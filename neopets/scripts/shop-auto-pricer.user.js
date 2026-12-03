@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.8.1
+// @version      1.9
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設；原價跟 itemdb 差太多的先不填，可一鍵查商店精靈確認。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -20,6 +20,9 @@
 // - 黃色列有「精靈查 8 次」：查商店精靈 8 次列出最低幾家，核對後可以按「用精靈價」改用精靈最低價套同一個規則
 // - v1.5：精靈查完下面多一個「自己定價」輸入格，打數字按填入（或 Enter）就填進那件商品的價格欄
 // - v1.4：進商店頁發現沒標價（0 NP）的新上架商品，自動照目前規則填好價格（只填不送出），也有「只定沒標價的」按鈕
+// - v1.9：每件商品旁多一個 itemdb 價值標籤（市價、你標的價、差幾 %，連結到 itemdb），可取代 Karla 的價格顯示腳本在這頁的用途。
+//   查價失敗會自動重試 3 次、不把失敗存起來；「查不到行情」和「查價失敗」分開顯示；面板有「重新查價」鈕。
+//   只存「有價格」的結果（1 小時），不會像舊腳本那樣把失敗當成價格 0 存 24 小時，整排顯示「?」。
 // - v1.8：拿掉 v1.7 的精靈分級模式，回到 itemdb 加減 NP／%；你原本的價格跟 itemdb 差超過設定 %（預設 20%）先不填，
 //   列成黃色，按「精靈查 N 次」看實際行情（次數可設，預設 6 次，結果暫存 1 小時），再選照填／用精靈價／自己定價。
 // - 送出：預設只把價格填進格子（變綠色），「Update」你自己按；勾「自動按 Update」才會幫你按，整間店多頁模式也要勾這個
@@ -47,6 +50,7 @@
     gapOn: true,         // 原價跟 itemdb 差太多先不填
     gapPct: 20,          // 差幾 % 算太多
     wzRounds: 6,         // 「精靈查」每件查幾次
+    valTags: true,       // 每件商品旁顯示 itemdb 價值標籤
   };
   const cfg = (() => { try { return { ...DEFAULTS, ...JSON.parse(GM_getValue(CFG_KEY, "{}")) }; } catch { return { ...DEFAULTS }; } })();
   const saveCfg = () => GM_setValue(CFG_KEY, JSON.stringify(cfg));
@@ -230,13 +234,27 @@
     .sap .grp tr.none { opacity: .45; }
     .sap .grp .types { color: #777; font-size: 11px; }
     input.sap-filled { background: #d6f5d6 !important; }
+    .sap .vrow .vre { padding: 1px 10px !important; border: 1.5px solid #0d8a7a !important; border-radius: 6px !important; background: #fff !important; color: #0d6b5f !important; -webkit-text-fill-color: #0d6b5f !important; text-shadow: none !important; font-size: 12px !important; cursor: pointer; }
+    .sap .vrow .vst { color: #555; font-size: 12px; }
+    .sap .vrow .vst.err { color: #c0392b; font-weight: 700; }
+    .sap-val { display: inline-block; margin-top: 3px; padding: 1px 8px; border-radius: 6px; border: 1.5px solid #888; background: #f4f4f4; color: #444; font: 700 12px/1.5 sans-serif; text-decoration: none; }
+    .sap-val.v-ok { border-color: #1f9d55; background: #e3f6ea; color: #14683a; }
+    .sap-val.v-low { border-color: #d98a00; background: #fff1d6; color: #8a5600; }
+    .sap-val.v-high { border-color: #d0453a; background: #fde6e3; color: #9c2c23; }
+    .sap-val.v-new { border-color: #2c6fd6; background: #e4eefc; color: #1f4f9e; }
+    .sap-val.v-fail { border-color: #c0392b; background: #fde6e3; color: #9c2c23; }
   `;
   document.head.appendChild(css);
 
   const box = document.createElement("div");
   box.className = "sap";
   box.innerHTML = `
-    <h3>🏷️ 商店自動定價 1.8.1</h3>
+    <h3>🏷️ 商店自動定價 1.9</h3>
+    <div class="rowz vrow">
+      <label><input type="checkbox" data-k="valTags">顯示 itemdb 價值標籤</label>
+      <button type="button" class="vre">重新查價</button>
+      <span class="vst"></span>
+    </div>
     <div class="rowz">
       <span>範圍：<select data-k="scope"><option value="unpriced">只定沒標價的</option><option value="all">這頁全部重定</option></select></span>
       <label><input type="checkbox" data-k="whole">整間店（每一頁，需勾自動送出）</label>
@@ -335,6 +353,118 @@
       saveCfg();
     });
   });
+
+  // ---------- itemdb 價值標籤（每件商品旁顯示市價、你標的價、差幾 %）----------
+  // 和 Karla 的價格顯示腳本不同：只把「查到價格」的結果存起來（1 小時），查價失敗不存、自動重試，「查不到行情」和「查價失敗」分開顯示。
+  const VAL_KEY = "sap-valcache-v1";
+  const VAL_TTL = 60 * 60 * 1000;
+  const valCache = (() => {
+    try {
+      const o = JSON.parse(GM_getValue(VAL_KEY, "{}")) || {}, now = Date.now();
+      for (const k of Object.keys(o)) if (!o[k] || !o[k].p || now - o[k].ts > VAL_TTL) delete o[k];
+      return o;
+    } catch { return {}; }
+  })();
+  const saveValCache = () => { try { GM_setValue(VAL_KEY, JSON.stringify(valCache)); } catch {} };
+  const valState = new Map(); // key → { st: "val" | "none" | "fail" | "load", p, slug }
+  const vstEl = box.querySelector(".vst");
+  const vkey = (name, img) => norm(name) + "|" + img;
+  function valRows() {
+    return [...app.querySelectorAll(".np-table-tbody tr")].map((tr) => {
+      const name = tr.querySelector(".market-your-item__name")?.textContent.trim();
+      const input = tr.querySelector('input[name^="cost_"]');
+      const src = tr.querySelector(".market-your-item__img")?.getAttribute("src") || "";
+      const img = (src.match(/([^/]+)\.(gif|png|jpe?g)/i) || [])[1] || "";
+      return name && input ? { tr, name, input, img, key: vkey(name, img) } : null;
+    }).filter(Boolean);
+  }
+  function paintVal(r) {
+    const info = r.tr.querySelector(".market-your-item__info");
+    if (!info) return;
+    let b = r.tr.querySelector(".sap-val");
+    if (!cfg.valTags) { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement("a"); b.className = "sap-val"; b.target = "_blank"; b.rel = "noopener"; info.appendChild(b); }
+    const v = valState.get(r.key) || { st: "load" };
+    let cls = "sap-val", text = "", href = "";
+    if (v.st === "val") {
+      const cur = num(r.input.value);
+      href = v.slug ? `https://itemdb.com.br/item/${v.slug}` : "";
+      text = `itemdb ${fmt(v.p)}`;
+      if (!cur) { cls += " v-new"; text += "｜尚未標價"; }
+      else {
+        const pct = Math.round((cur / v.p - 1) * 100);
+        text += `｜你標 ${fmt(cur)}（${pct >= 0 ? "+" : ""}${pct}%）`;
+        cls += cur > v.p * 1.2 ? " v-high" : cur < v.p * 0.8 ? " v-low" : " v-ok";
+      }
+    } else if (v.st === "none") text = "itemdb 沒有行情";
+    else if (v.st === "fail") { cls += " v-fail"; text = "查價失敗，按上方「重新查價」"; }
+    else text = "查價中…";
+    b.className = cls; b.textContent = text;
+    if (href) b.href = href; else b.removeAttribute("href");
+  }
+  let valBusy = false;
+  async function loadVals(force) {
+    if (!cfg.valTags || valBusy) return;
+    const rows = valRows();
+    if (!rows.length) return;
+    valBusy = true;
+    try {
+      const need = [];
+      for (const r of rows) {
+        const c = !force && valCache[r.key];
+        if (c) valState.set(r.key, { st: "val", p: c.p, slug: c.slug });
+        else { valState.set(r.key, { st: "load" }); need.push(r); }
+        paintVal(r);
+      }
+      if (need.length) {
+        vstEl.textContent = `查 itemdb 價格（${need.length} 件）…`; vstEl.classList.remove("err");
+        let res = null, tries = 0;
+        for (const wait of [0, 2000, 6000]) {
+          if (wait) await sleep(wait);
+          tries++;
+          res = await itemdbPrices(need.slice(0, 80));
+          if (res.status === 200) break;
+        }
+        if (res.status === 200) {
+          for (const r of need) {
+            const hit = res.out.get(norm(r.name));
+            if (hit) { valCache[r.key] = { p: hit.price, slug: hit.slug, ts: Date.now() }; valState.set(r.key, { st: "val", p: hit.price, slug: hit.slug }); }
+            else valState.set(r.key, { st: "none" }); // 查成功但 itemdb 沒這件的價格：不存，下次還會再問
+          }
+          saveValCache();
+        } else {
+          for (const r of need) valState.set(r.key, { st: "fail" }); // 失敗：不存任何東西
+          vstEl.textContent = `查價失敗（HTTP ${res.status || "連線失敗"}），已重試 ${tries} 次。到 itemdb.com.br 驗證一次再按「重新查價」。`;
+          vstEl.classList.add("err");
+        }
+      }
+      rows.forEach(paintVal);
+      const all = rows.map((r) => valState.get(r.key) || {});
+      const ok = all.filter((x) => x.st === "val").length, none = all.filter((x) => x.st === "none").length, fail = all.filter((x) => x.st === "fail").length;
+      if (!fail) { vstEl.classList.remove("err"); vstEl.textContent = `價值標籤：${ok} 件有行情` + (none ? `，${none} 件 itemdb 沒行情` : ""); }
+    } finally { valBusy = false; }
+  }
+  function refreshVals() {
+    if (!cfg.valTags) { valRows().forEach(paintVal); vstEl.textContent = "價值標籤已關閉"; return; }
+    const rows = valRows();
+    const fresh = rows.filter((r) => !valState.has(r.key));
+    if (fresh.length) loadVals(false); else rows.forEach(paintVal);
+  }
+  box.querySelector(".vre").addEventListener("click", () => { for (const k of [...valState.keys()]) valState.delete(k); loadVals(true); });
+  box.querySelector('[data-k="valTags"]').addEventListener("change", () => { if (cfg.valTags) { valState.clear(); loadVals(false); } else refreshVals(); });
+  app.addEventListener("input", (e) => {
+    if (!e.target.matches || !e.target.matches('input[name^="cost_"]')) return;
+    const r = valRows().find((x) => x.input === e.target);
+    if (r) paintVal(r);
+  });
+  { // 列表是之後才畫出來的、換頁／排序也會重畫：變動後稍等再補標籤（只看列表本身的變動，自己加的標籤不算）
+    let timer = null;
+    new MutationObserver((muts) => {
+      if (muts.every((m) => [...m.addedNodes, ...m.removedNodes].every((n) => n.nodeType === 1 && n.classList && (n.classList.contains("sap-val") || n.classList.contains("idb-price-badge"))))) return;
+      clearTimeout(timer); timer = setTimeout(refreshVals, 500);
+    }).observe(app, { childList: true, subtree: true });
+    (async () => { for (let t = 0; t < 50 && !valRows().length; t++) await sleep(200); refreshVals(); })();
+  }
 
   function renderTable(log) {
     if (!log.length) { outEl.innerHTML = ""; return; }
