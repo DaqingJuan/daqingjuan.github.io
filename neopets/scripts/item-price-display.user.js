@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         物品行情顯示
 // @namespace    tony-neopets
-// @version      1.1
+// @version      1.2
 // @description  Neopets 全站只要出現物品圖片就在圖片左下角顯示 itemdb 市價（背包、保險箱、我的商店、NPC 商店、別人的商店、拍賣、交易站、索禮任務、廢棄閣樓…）。純顯示，不改任何東西。
 // @match        https://www.neopets.com/*
 // @exclude      https://www.neopets.com/games/*
@@ -25,6 +25,12 @@
 // - 只存「有價格」的結果（1 小時）。NC 物品沒有 NP 價格時顯示「NC」。
 // - 其他腳本（行情標籤、Karla）已經在同一件物品上貼了價格的，這支會自動讓開，不重複顯示。
 // - Tampermonkey 選單有「重新查價」「清除快取」。
+// v1.2（顯示格式改成跟「NPC 商店行情標籤」一樣）：標籤改放在圖片左上角，文字用「萬／億」（例：58.5萬、200萬），顏色比照行情標籤：
+//   有標價的頁面（拍賣場＝目前價格、別人的商店＝商品標價）：紅＝市價比標價高 5 萬以上（很可以買）、綠＝高 1 萬以上（值得搶）、黃＝高但不到 1 萬、灰＝不比標價高；
+//   沒標價的頁面（背包、保險箱…）：綠＝市價 10 萬以上、黃＝1 萬～10 萬、灰＝1 萬以下。滑鼠移到標籤上可看完整數字、標價和價差。
+//   另外修正別人的商店每件商品出現兩個標籤（按鈕和圖片各一個）。
+// v1.1.1（修正背包切換分類後標籤不出現）：Neopets 頁面每秒有幾十次與物品無關的小變動（時鐘、廣告），舊寫法每次變動都把「400 毫秒後重掃」重新計時，
+//        永遠等不到；背包切到「書籍」之類的分類，新畫出來的物品就一直沒標。改成「最多每 0.5 秒掃一次」，並且只理會新增／移除元素或物品圖片本身的變動。
 // v1.1（補上 Karla 腳本有的三個功能）：
 //   - 快速存放（Quick Stock）：這頁沒有圖片，改用物品名稱查價，標籤放在名稱同一格的右邊。
 //   - 交易站：一批（Lot）裡有 2 件以上物品時，在那一批右上角顯示「總價」（各件市價 × 數量加總，有查不到的寫「＋?」）。
@@ -39,7 +45,18 @@
   const MAX_ENTRIES = 4000;
   const IMG_RE = /\/items\/([^\/?#"')\s]+?)\.(?:gif|png|jpe?g|webp)/i;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const short = (n) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + "K" : String(n)).replace(/\.0(?=[KM])/, "");
+  // 數字格式：跟「NPC 商店行情標籤」一樣用萬／億
+  const zh = (n) =>
+    n >= 1e8 ? (n / 1e8).toFixed(n >= 1e9 ? 0 : 1).replace(/\.0$/, "") + "億"
+    : n >= 1e4 ? (n / 1e4).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, "") + "萬"
+    : n.toLocaleString("en-US");
+  const short = zh;
+  const fmtN = (n) => Number(n).toLocaleString("en-US");
+  // 顏色等級：有標價 → 看市價比標價高多少；沒標價 → 看市價高低（跟行情標籤一樣）
+  const tier = (p, ref) => {
+    if (ref > 0) { const g = p - ref; return g >= 50000 ? "hot" : g >= 10000 ? "good" : g > 0 ? "ok" : "none"; }
+    return p >= 100000 ? "good" : p >= 10000 ? "ok" : "none";
+  };
 
   // ---------- 快取（只存有價格的）----------
   let cache = {};
@@ -92,22 +109,22 @@
   const css = document.createElement("style");
   css.textContent = `
     #ipd-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 2147483000; pointer-events: none; }
-    .ipd-b { position: absolute; transform: translateY(-100%); pointer-events: none; white-space: nowrap;
-      font: 700 11px/1.45 -apple-system, "Helvetica Neue", Arial, sans-serif; padding: 0 5px; border-radius: 0 5px 0 0;
-      background: rgba(36, 67, 124, .93); color: #fff; -webkit-text-fill-color: #fff; text-shadow: none; letter-spacing: 0; }
-    .ipd-b.none { background: rgba(110, 110, 110, .9); font-weight: 500; }
-    .ipd-b.nc { background: rgba(124, 68, 160, .93); }
-    .ipd-b.fail { background: rgba(192, 57, 43, .93); }
-    .ipd-b.load { background: rgba(130, 130, 130, .75); font-weight: 500; }
-    .ipd-b.up { background: rgba(31, 157, 85, .95); }
-    .ipd-b.down { background: rgba(192, 57, 43, .95); }
-    .ipd-b.tot { transform: translateX(-100%); border-radius: 5px; background: rgba(124, 68, 160, .95); font-size: 12px; padding: 1px 7px; }
+    .ipd-b { position: absolute; pointer-events: auto; white-space: nowrap; cursor: default;
+      font: 700 11px/1.25 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; padding: 2px 5px; border-radius: 6px;
+      color: #fff; -webkit-text-fill-color: #fff; text-shadow: none; background: rgba(90, 90, 90, .85);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .35); letter-spacing: .2px; }
+    .ipd-b.good, .ipd-i.good { background: #1f9d55; }
+    .ipd-b.ok, .ipd-i.ok { background: #c98a12; }
+    .ipd-b.bad, .ipd-i.bad { background: #c0392b; }
+    .ipd-b.hot, .ipd-i.hot { background: #d62828; font-size: 12px; box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0, 0, 0, .4); }
+    .ipd-b.none, .ipd-i.none { background: rgba(120, 120, 120, .75); font-weight: 400; }
+    .ipd-b.nc, .ipd-i.nc { background: #7c44a0; }
+    .ipd-b.fail, .ipd-i.fail { background: #c0392b; }
+    .ipd-b.load { background: rgba(120, 120, 120, .55); font-weight: 400; }
+    .ipd-b.tot { transform: translateX(-100%); font-size: 12px; padding: 2px 7px; }
     .ipd-b.hide { display: none; }
-    .ipd-i { display: inline-block; float: right; margin-left: 8px; padding: 0 6px; border-radius: 5px; background: #24437c; color: #fff; -webkit-text-fill-color: #fff;
-      font: 700 11px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; white-space: nowrap; }
-    .ipd-i.none { background: #6e6e6e; font-weight: 500; }
-    .ipd-i.fail { background: #c0392b; }
-    .ipd-i.nc { background: #7c44a0; }
+    .ipd-i { display: inline-block; float: right; margin-left: 8px; padding: 1px 6px; border-radius: 6px; background: rgba(90, 90, 90, .85); color: #fff; -webkit-text-fill-color: #fff;
+      font: 700 11px/1.25 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; white-space: nowrap; box-shadow: 0 1px 3px rgba(0, 0, 0, .35); }
   `;
   document.head.appendChild(css);
   const layer = document.createElement("div");
@@ -134,6 +151,13 @@
   };
 
   const AUC = /\/(auctions|genie)\.phtml/;
+  const BSP = /\/browseshop\.phtml/;
+  // 別人的商店：這件商品的標價
+  function browseRef(el) {
+    const c = el.closest(".bsp-item");
+    const m = c && c.querySelector(".bsp-item__price") && c.querySelector(".bsp-item__price").textContent.match(/([\d,]+)\s*NP/i);
+    return m ? Number(m[1].replace(/,/g, "")) || 0 : 0;
+  }
   // 拍賣場：這一列「Current Price」那欄的數字
   function auctionRef(el) {
     const tr = el.closest("tr");
@@ -157,21 +181,23 @@
       const key = Math.round(r.left) + "," + Math.round(r.top + window.scrollY) + "," + Math.round(r.width) + "," + id;
       if (seen.has(key)) return; // 圖片外面又包一層同位置的元素，只標一次
       seen.add(key);
-      found.push({ el, id, ref: AUC.test(location.pathname) ? auctionRef(el) : 0 });
+      found.push({ el, id, ref: AUC.test(location.pathname) ? auctionRef(el) : BSP.test(location.pathname) ? browseRef(el) : 0 });
     });
-    return found;
+    // 外層元素（例如整顆購買按鈕）裡面已經有同一件物品的圖片元素時，只標最裡面那個，免得一件物品出現兩個標籤
+    return found.filter((f) => !found.some((g) => g !== f && g.id === f.id && f.el.contains(g.el)));
   }
 
   function label(id, ref) {
     const v = state.get(id) || { st: "load" };
     if (v.st === "val") {
-      if (ref > 0) return [short(v.p) + (v.p > ref ? " ▲" : v.p < ref ? " ▼" : " ＝"), v.p > ref ? "up" : v.p < ref ? "down" : ""];
-      return [short(v.p), ""];
+      const gain = ref > 0 ? v.p - ref : 0;
+      const title = fmtN(v.p) + " NP（itemdb 市價）" + (ref > 0 ? `\n標價 ${fmtN(ref)} NP\n價差 ${gain >= 0 ? "+" : ""}${fmtN(gain)} NP` : "") + "\n資料來源 itemdb.com.br，買賣前請再自行確認";
+      return [zh(v.p), tier(v.p, ref), title];
     }
-    if (v.st === "nc") return ["NC" + (v.ncr ? " " + v.ncr : ""), "nc"];
-    if (v.st === "none") return ["無行情", "none"];
-    if (v.st === "fail") return ["查價失敗", "fail"];
-    return ["…", "load"];
+    if (v.st === "nc") return ["NC" + (v.ncr ? " " + v.ncr : ""), "nc", "NC 物品" + (v.ncr ? "，itemdb 參考範圍 " + v.ncr : "")];
+    if (v.st === "none") return ["無行情", "none", "itemdb 沒有這件物品的市價資料"];
+    if (v.st === "fail") return ["查價失敗", "fail", "itemdb 查價失敗，稍後會自動重試"];
+    return ["…", "load", "查價中…"];
   }
 
   let placing = false;
@@ -190,10 +216,11 @@
         }
       }
       if (!t.badge) { t.badge = document.createElement("div"); t.badge.className = "ipd-b"; layer.appendChild(t.badge); }
-      const [text, cls] = label(t.id, t.ref);
+      const [text, cls, ttl] = label(t.id, t.ref);
       if (t.badge.textContent !== text) t.badge.textContent = text;
+      if (t.badge.title !== ttl) t.badge.title = ttl;
       t.badge.className = "ipd-b" + (cls ? " " + cls : "") + (show ? "" : " hide");
-      if (show) { t.badge.style.left = r.left + sx + "px"; t.badge.style.top = r.bottom + sy + "px"; }
+      if (show) { t.badge.style.left = r.left + sx + 2 + "px"; t.badge.style.top = r.top + sy + 2 + "px"; }
     }
     for (const [fr, t] of totals) {
       const r = fr.getBoundingClientRect();
@@ -201,9 +228,11 @@
       let sum = 0, unknown = 0;
       for (const it of t.items) { const v = state.get(it.id); if (v && v.st === "val") sum += v.p * it.qty; else unknown++; }
       if (!t.badge) { t.badge = document.createElement("div"); layer.appendChild(t.badge); }
-      t.badge.className = "ipd-b tot" + (show && (sum || unknown < t.items.length) ? "" : " hide");
-      const txt = `總價 ${short(sum)}${unknown ? " ＋?" : ""}`;
+      t.badge.className = "ipd-b tot " + tier(sum, 0) + (show && (sum || unknown < t.items.length) ? "" : " hide");
+      const txt = `總價 ${zh(sum)}${unknown ? " ＋?" : ""}`;
       if (t.badge.textContent !== txt) t.badge.textContent = txt;
+      const tt = `整批物品市價合計 ${fmtN(sum)} NP` + (unknown ? `\n另有 ${unknown} 件查不到價格` : "");
+      if (t.badge.title !== tt) t.badge.title = tt;
       if (show) { t.badge.style.left = r.right + sx - 8 + "px"; t.badge.style.top = r.top + sy + 6 + "px"; }
     }
     for (const [fr, t] of [...totals]) if (!fr.isConnected) { if (t.badge) t.badge.remove(); totals.delete(fr); }
@@ -308,7 +337,8 @@
     let b = r.cell.querySelector(".ipd-i");
     if (!b) { b = document.createElement("span"); b.className = "ipd-i"; r.cell.appendChild(b); }
     const v = nameState.get(r.name.toLowerCase()) || { st: "load" };
-    b.className = "ipd-i" + (v.st === "none" ? " none" : v.st === "fail" ? " fail" : v.st === "nc" ? " nc" : "");
+    b.className = "ipd-i " + (v.st === "val" ? tier(v.p, 0) : v.st === "none" ? "none" : v.st === "fail" ? "fail" : v.st === "nc" ? "nc" : "none");
+    if (v.st === "val") b.title = fmtN(v.p) + " NP（itemdb 市價）";
     const txt = v.st === "val" ? short(v.p) : v.st === "nc" ? "NC" + (v.ncr ? " " + v.ncr : "") : v.st === "none" ? "無行情" : v.st === "fail" ? "查價失敗" : "…";
     if (b.textContent !== txt) b.textContent = txt;
   }
@@ -358,8 +388,13 @@
     const mine = (m) => layer.contains(m.target) || (m.target.nodeType === 1 && m.target.closest && m.target.closest(".ipd-i")) ||
       (m.addedNodes.length + m.removedNodes.length > 0 && [...m.addedNodes, ...m.removedNodes].every((n) => n.nodeType === 1 && n.classList.contains("ipd-i")));
     if (muts.every(mine)) return;
-    clearTimeout(timer); timer = setTimeout(refresh, 400);
+    // 只理會：新增／移除了元素，或物品圖片本身的屬性變了（時鐘文字、廣告動畫這類雜訊不算）
+    const relevant = muts.some((m) => !mine(m) && (m.type === "childList"
+      ? [...m.addedNodes, ...m.removedNodes].some((n) => n.nodeType === 1)
+      : m.target.matches && m.target.matches('img, [data-image], [style*="/items/"]')));
     schedulePlace();
+    if (!relevant || timer) return;
+    timer = setTimeout(() => { timer = null; refresh(); }, 500); // 節流：最多每 0.5 秒掃一次（不是「安靜 0.4 秒才掃」，雜訊多的頁面永遠等不到安靜）
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "style", "data-image", "class"] });
   addEventListener("resize", schedulePlace);
   addEventListener("scroll", schedulePlace, true);
