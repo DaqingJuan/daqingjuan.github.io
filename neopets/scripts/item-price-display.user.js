@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         物品行情顯示
 // @namespace    tony-neopets
-// @version      1.2
+// @version      1.3
 // @description  Neopets 全站只要出現物品圖片就在圖片左下角顯示 itemdb 市價（背包、保險箱、我的商店、NPC 商店、別人的商店、拍賣、交易站、索禮任務、廢棄閣樓…）。純顯示，不改任何東西。
 // @match        https://www.neopets.com/*
 // @exclude      https://www.neopets.com/games/*
@@ -41,7 +41,9 @@
   "use strict";
 
   const CACHE_KEY = "ipd-cache-v1";
-  const TTL = 60 * 60 * 1000;
+  const TTL_VAL = 7 * 24 * 3600 * 1000;   // 有價格的：留 7 天，打開頁面立刻顯示
+  const TTL_OTHER = 24 * 3600 * 1000;     // 無行情／NC：留 1 天
+  const REFRESH_AFTER = 60 * 60 * 1000;   // 超過 1 小時的舊資料：先照舊顯示，背景默默更新
   const MAX_ENTRIES = 4000;
   const IMG_RE = /\/items\/([^\/?#"')\s]+?)\.(?:gif|png|jpe?g|webp)/i;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -63,8 +65,11 @@
   try {
     cache = JSON.parse(GM_getValue(CACHE_KEY, "{}")) || {};
     const now = Date.now();
-    for (const k of Object.keys(cache)) if (!cache[k] || now - cache[k].ts > TTL) delete cache[k];
+    for (const k of Object.keys(cache)) if (!cache[k] || now - cache[k].ts > (cache[k].p ? TTL_VAL : TTL_OTHER)) delete cache[k];
   } catch { cache = {}; }
+  const fromCache = (c) => (c.p ? { st: "val", p: c.p } : c.nc ? { st: "nc", ncr: c.ncr || "" } : { st: "none" });
+  const quiet = new Set(); // 背景更新中的編號：失敗或查不到時不改畫面
+  const revalidated = new Set(); // 這次開頁面已經更新過的
   const saveCache = () => {
     try {
       const ks = Object.keys(cache);
@@ -257,17 +262,18 @@
           for (const id of chunk) {
             const hit = res.out.get(id);
             if (hit && hit.p) { state.set(id, { st: "val", p: hit.p }); cache[id] = { p: hit.p, ts: Date.now() }; }
-            else if (hit && hit.nc) state.set(id, { st: "nc", ncr: hit.ncr });
-            else state.set(id, { st: "none" }); // 沒價格的不存，下次還會再問
+            else if (quiet.has(id)) { /* 背景更新沒查到：保留原本顯示 */ }
+            else if (hit && hit.nc) { state.set(id, { st: "nc", ncr: hit.ncr }); cache[id] = { nc: 1, ncr: hit.ncr, ts: Date.now() }; }
+            else { state.set(id, { st: "none" }); cache[id] = { none: 1, ts: Date.now() }; }
           }
           saveCache();
         } else {
-          for (const id of chunk) state.set(id, { st: "fail" }); // 失敗：什麼都不存
+          for (const id of chunk) if (!quiet.has(id)) state.set(id, { st: "fail" }); // 失敗：什麼都不存
         }
         schedulePlace();
         if (i + 100 < ids.length) await sleep(300);
       }
-    } finally { busy = false; }
+    } finally { busy = false; ids.forEach((k) => quiet.delete(k)); }
     // 有失敗的，過一會兒自動再試（最多 3 輪）
     const failed = [...state].filter(([, v]) => v.st === "fail").map(([k]) => k);
     if (failed.length && failRounds < 3 && !failTimer) {
@@ -284,8 +290,10 @@
       else { const t = tracked.get(el); t.id = id; t.ref = ref; }
       if (!state.has(id)) {
         const c = cache[id];
-        if (c && c.p) state.set(id, { st: "val", p: c.p });
-        else { state.set(id, { st: "load" }); need.add(id); }
+        if (c) {
+          state.set(id, fromCache(c)); // 有快取：立刻顯示，不用等
+          if (Date.now() - c.ts > REFRESH_AFTER && !revalidated.has(id) && !busy) { revalidated.add(id); quiet.add(id); need.add(id); }
+        } else { state.set(id, { st: "load" }); need.add(id); }
       } else if (state.get(id).st === "load" && !busy) need.add(id);
     }
     // 交易站：一批裡有 2 件以上物品 → 算總價
@@ -301,7 +309,7 @@
         }).filter(Boolean);
         const old = totals.get(fr);
         totals.set(fr, { items, badge: old ? old.badge : null });
-        for (const it of items) if (!state.has(it.id)) { const c = cache[it.id]; if (c && c.p) state.set(it.id, { st: "val", p: c.p }); else { state.set(it.id, { st: "load" }); need.add(it.id); } }
+        for (const it of items) if (!state.has(it.id)) { const c = cache[it.id]; if (c) state.set(it.id, fromCache(c)); else { state.set(it.id, { st: "load" }); need.add(it.id); } }
       });
     }
     refreshQuickstock();

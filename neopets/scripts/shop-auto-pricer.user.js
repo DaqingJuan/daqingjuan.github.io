@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         商店自動定價
 // @namespace    tony-neopets
-// @version      1.9.1
+// @version      1.9.2
 // @description  自己的商店頁（Your Shop）一鍵定價：以 itemdb 市價為準，比市價低或高幾 NP／幾 %，可全部品項同一設定或依種類（食品、服飾、書籍…）分開設；原價跟 itemdb 差太多的先不填，可一鍵查商店精靈確認。比原價砍一半以上會先擋下來，預設只填好、不送出。
 // @match        https://www.neopets.com/market.phtml*
 // @grant        GM_xmlhttpRequest
@@ -358,7 +358,7 @@
   // ---------- itemdb 價值標籤（每件商品旁顯示市價、你標的價、差幾 %）----------
   // 和 Karla 的價格顯示腳本不同：只把「查到價格」的結果存起來（1 小時），查價失敗不存、自動重試，「查不到行情」和「查價失敗」分開顯示。
   const VAL_KEY = "sap-valcache-v1";
-  const VAL_TTL = 60 * 60 * 1000;
+  const VAL_TTL = 24 * 60 * 60 * 1000; // 留一天，打開頁面直接顯示不用重查
   const valCache = (() => {
     try {
       const o = JSON.parse(GM_getValue(VAL_KEY, "{}")) || {}, now = Date.now();
