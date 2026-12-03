@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.0
+// @version      5.1
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -37,6 +37,7 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.1：Jhudora 任務頁的物品下面補回「商店精靈 · 保險箱 · 查價」快捷連結（原本只有其他任務頁有）。
 // v5.0（拆分）：背包、保險箱、拍賣場、交易站、二手店、Money Tree 這些「只要看行情」的頁面交給獨立腳本「物品行情顯示」（全站純顯示，含拍賣價差、交易站總價、快速存放），
 //       這支只留要比較「店價 vs 市價」的搶貨頁面：NPC 商店、閣樓、隱密塔、車庫拍賣、索禮任務。功能本身沒變，只是少了那幾個頁面的 @match，免得兩支腳本在同一件物品上重複標價。
 // v4.9（每小時搶貨上限）：右下角面板新增「每小時最多搶 N 件」（預設 5 件，可自己調），所有自動搶（白名單補貨、利潤達標）都算，
@@ -216,7 +217,11 @@
       const m = document.body.innerText.match(/Where is my (.+?)\?/);
       const img = m && [...document.querySelectorAll("img")].find((i) =>
         /images\.neopets\.com\/items\//.test(i.src) && !i.closest(".sh-dock, .sh-tile, .npt-note, .search-helper") && i.getBoundingClientRect().width >= 30);
-      if (img) out.push({ el: wrapImg(img), name: m[1].trim(), img: imgIdOf(img.src), shopPrice: 0, priced: false, quest: true });
+      if (img) {
+        const el = wrapImg(img);
+        out.push({ el, name: m[1].trim(), img: imgIdOf(img.src), shopPrice: 0, priced: false, quest: true });
+        addQuestLinks(el, m[1].trim());
+      }
     }
     // 其他任務頁（太空船 Coincidence 等）：物品不一定在 .ingredient-grid 裡，改用通用找法，並在每樣物品下面補上查價連結
     if (!out.length && !/darkfaerie/.test(location.pathname)) {
