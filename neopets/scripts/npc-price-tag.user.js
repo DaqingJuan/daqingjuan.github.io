@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.1
+// @version      5.2
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -37,6 +37,7 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.2：盯貨面板新增「不限每小時」（忽略每小時搶貨上限，10 分鐘最多 10 件的保險仍在）和「同一件可再搶」（預設開，剛搶過的商品不再 3 分鐘內跳過）；白名單補貨改成先打開購買視窗、再響提示音和通知，少等幾十毫秒。
 // v5.1：Jhudora 任務頁的物品下面補回「商店精靈 · 保險箱 · 查價」快捷連結（原本只有其他任務頁有）。
 // v5.0（拆分）：背包、保險箱、拍賣場、交易站、二手店、Money Tree 這些「只要看行情」的頁面交給獨立腳本「物品行情顯示」（全站純顯示，含拍賣價差、交易站總價、快速存放），
 //       這支只留要比較「店價 vs 市價」的搶貨頁面：NPC 商店、閣樓、隱密塔、車庫拍賣、索禮任務。功能本身沒變，只是少了那幾個頁面的 @match，免得兩支腳本在同一件物品上重複標價。
@@ -840,13 +841,13 @@
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
     const timing = {}; // 各段時間點（毫秒時間戳），給議價頁顯示
-    const cfg = Object.assign({ minSec: 4, maxSec: 5, maxPerHour: 5, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
+    const cfg = Object.assign({ minSec: 4, maxSec: 5, maxPerHour: 5, noHourCap: false, allowRegrab: true, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
     const saveCfg = () => jset(KEY_CFG, cfg);
     // 每小時搶貨上限：時間戳存在 Tampermonkey 儲存（跨分頁、重新整理都算）
     const HOUR_KEY = "npt-grab-hour-v1";
     const hourGrabs = () => { const a = jget(HOUR_KEY, []); return Array.isArray(a) ? a.filter((t) => Date.now() - t < 3600000) : []; };
     const hourCap = () => Math.max(1, Math.floor(+cfg.maxPerHour || 5));
-    const hourFull = () => hourGrabs().length >= hourCap();
+    const hourFull = () => !cfg.noHourCap && hourGrabs().length >= hourCap(); // 勾「不限每小時」就永遠不算滿
     let lastCapLog = 0;
     const capNotice = () => { const n = Date.now(); if (n - lastCapLog > 60000) { lastCapLog = n; addLog(`本小時已自動搶 ${hourGrabs().length} 件，達上限 ${hourCap()} 件，暫停自動搶（按 Q 可手動搶）`); } };
     let navigating = false; // 命中後暫停盯貨（購買視窗開著）
@@ -903,6 +904,10 @@
       </div>
       <div class="row">間隔 <input type="number" class="mn" min="3" max="60" step="0.5"> ~ <input type="number" class="mx" min="3" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方「補貨封鎖」（所有官方商店變空）或限流，最低 3 秒">ⓘ</span></div>
       <div class="row">每小時最多搶 <input type="number" class="mh" min="1" max="99" step="1"> 件 <span class="hc"></span> <span title="所有自動搶（白名單補貨、利潤達標）合計，滿了就暫停自動搶；按 Q／去買的手動搶不受限。預設 5 件，避免短時間買太多或被站方盯上">ⓘ</span></div>
+      <div class="row">
+        <button class="nocap" title="勾起來就不管每小時上限（10 分鐘最多 10 件的保險仍在）">不限每小時</button>
+        <button class="regrab" title="剛搶過的同一件商品，3 分鐘內也可以再搶">同一件可再搶</button>
+      </div>
       <div class="row wlinfo"></div>
       <div class="log"></div>
     </div>`;
@@ -920,6 +925,8 @@
       $(".tgl").textContent = navigating ? "繼續盯貨" : (cfg.running ? "暫停" : "繼續");
       $(".open").classList.toggle("on", cfg.autoOpen);
       $(".yes").classList.toggle("on", cfg.autoYes);
+      $(".nocap").classList.toggle("on", !!cfg.noHourCap);
+      $(".regrab").classList.toggle("on", !!cfg.allowRegrab);
       $(".mn").value = cfg.minSec; $(".mx").value = cfg.maxSec;
       if (document.activeElement !== $(".mh")) $(".mh").value = hourCap();
       $(".hc").textContent = `（本小時已搶 ${hourGrabs().length}）`;
@@ -933,6 +940,8 @@
     };
     $(".open").onclick = () => { cfg.autoOpen = !cfg.autoOpen; saveCfg(); refreshButtons(); };
     $(".yes").onclick = () => { cfg.autoYes = !cfg.autoYes; saveCfg(); refreshButtons(); };
+    $(".nocap").onclick = () => { cfg.noHourCap = !cfg.noHourCap; saveCfg(); refreshButtons(); };
+    $(".regrab").onclick = () => { cfg.allowRegrab = !cfg.allowRegrab; saveCfg(); refreshButtons(); };
     $(".test").onclick = () => { ding(2); desktopNotify("測試通知"); };
     $(".mh").onchange = () => { cfg.maxPerHour = Math.max(1, Math.floor(+$(".mh").value || 5)); saveCfg(); refreshButtons(); };
     $(".mn").onchange = $(".mx").onchange = () => {
@@ -1006,7 +1015,7 @@
     // 防迴圈：剛搶過的商品 3 分鐘內跳過（按「上一頁」回來會接著搶下一件，不會在同一件上無限迴圈）
     const LAST_GRAB = "npt-last-grab", GRABBED = "npt-grabbed";
     const grabbedMap = () => { try { return JSON.parse(sessionStorage.getItem(GRABBED) || "{}"); } catch { return {}; } };
-    const recentlyGrabbed = (name) => { const t = grabbedMap()[norm(name)]; return !!t && Date.now() - t < 180000; };
+    const recentlyGrabbed = (name) => { if (cfg.allowRegrab) return false; const t = grabbedMap()[norm(name)]; return !!t && Date.now() - t < 180000; };
     const markGrab = (name) => {
       const m = grabbedMap(); m[norm(name)] = Date.now();
       try { sessionStorage.setItem(GRABBED, JSON.stringify(m)); sessionStorage.setItem(LAST_GRAB, String(Date.now())); } catch {}
@@ -1062,17 +1071,20 @@
       // 載入頁面時就有的貨：提示音和自動搶都交給左下角清單那邊（onDeals）處理，這裡只記錄。
       if (initial) return;
       // 背景偵測到的白名單補貨：馬上提醒。
-      alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg);
-      if (navigating) return;
+      const doAlert = () => { alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg); };
+      if (navigating) { doAlert(); return; }
       if (prefs.mode === "manual") {
+        doAlert();
         if (fresh) { runSoon(); setSt("補貨了，按 Q 搶第一順位", "#c0392b"); }
         else reloadFor("wl", "補貨了，重新載入頁面…按 Q 搶第一順位");
         return;
       }
-      if (!cfg.autoOpen) { if (fresh) runSoon(); return; }
+      if (!cfg.autoOpen) { doAlert(); if (fresh) runSoon(); return; }
       const live = findLiveItem(hits[0].name);
-      if (live) { if (!recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨"); } // 畫面上已有這個商品（含剛換進來的）：直接點開
-      else reloadFor("wl", "補貨了，重新載入頁面…");
+      if (live) { // 畫面上已有這個商品（含剛換進來的）：先點開購買視窗，再響提示音（少等響音和通知的時間）
+        if (!recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨");
+        doAlert();
+      } else { doAlert(); reloadFor("wl", "補貨了，重新載入頁面…"); }
     }
 
     function reloadFor(k, text) {

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.8
-// @description  NPC shop haggle page: prefill the offer box with the asking price rounded down to the hundreds (87,333 -> 87,300); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
+// @version      1.9
+// @description  NPC shop haggle page: prefill the offer box with the shopkeeper's full asking price (no haggling); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
 // @run-at       document-end
@@ -11,13 +11,14 @@
 // ==/UserScript==
 //
 // 用法：Tampermonkey → 新增腳本 → 整個貼上 → 存檔。
-// 進到議價頁時，腳本會讀店主開的價，抹掉十位數跟個位數填進出價欄（87,333 → 87,300；低於 100 照原價）。
+// 進到議價頁時，腳本會讀店主開的價，原價直接填進出價欄（不議價，87,333 就填 87,333）。
 // 填好後按鍵盤 Q（或在出價欄按 Enter）＝幫你按頁面上的送出按鈕，一頁只送一次。
 // 頁面上如果有任何人機驗證（點寵物的驗證圖、Cloudflare 驗證），Q 不作用，請自己完成驗證再送出。
 // 如果店主回價（例如「不能低於 85,050」），重新載入的頁面會用新價格再填一次。
 // v1.2：頁面一載入就填（不等圖片廣告載完）；自動把驗證圖捲到畫面正中間，滑鼠直接點寵物就送出；
 //       綠色標籤提示「點寵物送出」。送出一定要你自己點驗證圖，腳本不會代按。
 // v1.3：議價頁沒有驗證時，按 Q 直接送出；出價欄自動取得焦點，按 Enter 也能送出。
+// v1.9：改成直接填店主開的原價，不再抹掉十位數和個位數（不議價）。
 // v1.8：讀不到店主開價時，出價欄旁的標籤會把頁面上看到的文字（出價欄附近的前幾行）一併印出，方便回報原文。
 // v1.7（修正「自動議價有時候沒動作」）：
 //       - Haggle 按鈕一開始是停用的（網站驗證還沒過）時，之前只檢查一次就放棄；現在會等按鈕變可按（含 Cloudflare 驗證欄位填好）才送出，最多等 15 秒；驗證本身腳本不碰。
@@ -35,10 +36,6 @@
 
 (function () {
   'use strict';
-
-  function floorHundreds(n) {
-    return n >= 100 ? Math.floor(n / 100) * 100 : n;
-  }
 
   function findInput() {
     return document.querySelector('input[name="current_offer"]') ||
@@ -230,7 +227,7 @@
       : '送出按鈕還不能按，等網站驗證…';
     // 頁面預設會放 0；只有你自己打了非 0 的數字才不蓋掉
     let offer = prefilled;
-    if (!offer && price) { offer = floorHundreds(price); setValue(input, offer); }
+    if (!offer && price) { offer = price; setValue(input, offer); }
     badge(input, price, offer, hint);
     timingBadge('議價頁就緒');
     // 驗證圖或送出按鈕捲到畫面正中間；出價欄取得焦點，按 Enter 就能送
