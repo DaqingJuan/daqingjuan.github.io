@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      4.8
+// @version      4.9
 // @description  在 NPC 商店、隱密塔、閣樓、交易站、拍賣場、圓頂屋車庫拍賣、二手店、Money Tree 等頁面，以及廚房／雪精靈／食人樹／Jhudora 任務頁，於物品圖片左上角顯示 itemdb 市價（資料來源 itemdb.com.br）；NPC 商店頁另有補貨監視器：背景盯貨，白名單商品補貨時提醒並自動打開購買視窗
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -43,6 +43,8 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v4.9（每小時搶貨上限）：右下角面板新增「每小時最多搶 N 件」（預設 5 件，可自己調），所有自動搶（白名單補貨、利潤達標）都算，
+//       用 Tampermonkey 儲存、跨分頁共用，滿了就暫停自動搶並在紀錄裡寫原因（按 Q／去買的手動搶不受限）。原有「10 分鐘最多 10 件」保留。
 // v4.8（放慢盯貨，避免被「補貨封鎖」）：盯貨間隔預設改 4～5 秒（原 2～3 秒），面板最低只能設 3 秒；舊的 2～3 秒設定一律作廢、改用新預設。
 //       原因：站方有「補貨封鎖」機制（短時間刷新商店太頻繁，帳號會暫時看到所有官方商店都是空的），2～3 秒一次有風險。
 // v4.7（提速）：
@@ -837,8 +839,15 @@
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
     const timing = {}; // 各段時間點（毫秒時間戳），給議價頁顯示
-    const cfg = Object.assign({ minSec: 4, maxSec: 5, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
+    const cfg = Object.assign({ minSec: 4, maxSec: 5, maxPerHour: 5, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
     const saveCfg = () => jset(KEY_CFG, cfg);
+    // 每小時搶貨上限：時間戳存在 Tampermonkey 儲存（跨分頁、重新整理都算）
+    const HOUR_KEY = "npt-grab-hour-v1";
+    const hourGrabs = () => { const a = jget(HOUR_KEY, []); return Array.isArray(a) ? a.filter((t) => Date.now() - t < 3600000) : []; };
+    const hourCap = () => Math.max(1, Math.floor(+cfg.maxPerHour || 5));
+    const hourFull = () => hourGrabs().length >= hourCap();
+    let lastCapLog = 0;
+    const capNotice = () => { const n = Date.now(); if (n - lastCapLog > 60000) { lastCapLog = n; addLog(`本小時已自動搶 ${hourGrabs().length} 件，達上限 ${hourCap()} 件，暫停自動搶（按 Q 可手動搶）`); } };
     let navigating = false; // 命中後暫停盯貨（購買視窗開著）
 
     function parseShop(doc) {
@@ -892,6 +901,7 @@
         <button class="test">測試音</button>
       </div>
       <div class="row">間隔 <input type="number" class="mn" min="3" max="60" step="0.5"> ~ <input type="number" class="mx" min="3" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方「補貨封鎖」（所有官方商店變空）或限流，最低 3 秒">ⓘ</span></div>
+      <div class="row">每小時最多搶 <input type="number" class="mh" min="1" max="99" step="1"> 件 <span class="hc"></span> <span title="所有自動搶（白名單補貨、利潤達標）合計，滿了就暫停自動搶；按 Q／去買的手動搶不受限。預設 5 件，避免短時間買太多或被站方盯上">ⓘ</span></div>
       <div class="row wlinfo"></div>
       <div class="log"></div>
     </div>`;
@@ -910,6 +920,8 @@
       $(".open").classList.toggle("on", cfg.autoOpen);
       $(".yes").classList.toggle("on", cfg.autoYes);
       $(".mn").value = cfg.minSec; $(".mx").value = cfg.maxSec;
+      if (document.activeElement !== $(".mh")) $(".mh").value = hourCap();
+      $(".hc").textContent = `（本小時已搶 ${hourGrabs().length}）`;
       $(".wlinfo").textContent = `白名單 ${whitelist.length} 項（在左下角「搶貨清單」編輯）`;
     }
     refreshButtons();
@@ -921,6 +933,7 @@
     $(".open").onclick = () => { cfg.autoOpen = !cfg.autoOpen; saveCfg(); refreshButtons(); };
     $(".yes").onclick = () => { cfg.autoYes = !cfg.autoYes; saveCfg(); refreshButtons(); };
     $(".test").onclick = () => { ding(2); desktopNotify("測試通知"); };
+    $(".mh").onchange = () => { cfg.maxPerHour = Math.max(1, Math.floor(+$(".mh").value || 5)); saveCfg(); refreshButtons(); };
     $(".mn").onchange = $(".mx").onchange = () => {
       cfg.minSec = Math.max(3, +$(".mn").value || 4);
       cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || cfg.minSec + 1);
@@ -1002,7 +1015,9 @@
     const GRAB_TIMES = "npt-grab-times";
     const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
     function grab(el, name, why) {
+      if (hourFull()) { capNotice(); return; } // 本小時已達上限：不開購買視窗（不設 grabbed，過一陣子自動恢復）
       grabbed = true; markGrab(name);
+      { const a = hourGrabs(); a.push(Date.now()); jset(HOUR_KEY, a); refreshButtons(); }
       try {
         const a = recentGrabs(); a.push(Date.now()); sessionStorage.setItem(GRAB_TIMES, JSON.stringify(a));
         sessionStorage.setItem("npt-shop-url", location.href); // 議價頁結果出來後，回這間商店用
@@ -1032,6 +1047,7 @@
         return;
       }
       if (!cfg.autoOpen) return;
+      if (hourFull()) { capNotice(); return; }
       if (recentGrabs().length >= 10) { addLog("10 分鐘內已自動搶 10 件，達上限，不再自動搶"); grabbed = true; return; }
       if (needAlert) { alertTone(false); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); }
       $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${target.c.name.replace(/</g, "&lt;")}</div>`;
