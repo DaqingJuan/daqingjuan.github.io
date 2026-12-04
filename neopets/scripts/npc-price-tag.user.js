@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.3
+// @version      5.5
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -37,6 +37,14 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.5（補貨計時精準化）：
+//   - 補貨間隔改用「中位數」計算，並自動排除超過 25 分鐘的離線／關分頁空窗，以及 45 秒內的同波重複觸發。
+//   - 監視器標題列新增即時「距上次補貨 X分XX秒」讀秒；點擊該文字可清除目前商店的舊計時紀錄。
+// v5.4（提速與降載優化）：
+//   - 自動搶貨點擊購買視窗時跳過畫面捲動與閃爍動畫（避免強制重排延遲），優先觸發驗證視窗；手動按 Q 或「去買」仍保留捲動提示。
+//   - 驗證通過後按 Yes 改用 MutationObserver 零延遲監聽按鈕狀態，取代原本 25ms 輪詢。
+//   - 商店售罄期間輪詢若無新商品，直接略過 DOMParser 整頁 HTML 解析，降低背景 CPU 負載。
+//   - 盯貨間隔下限放寬至 2 秒（預設維持 4～5 秒，可依需求自行在面板微調）。
 // v5.3：搶貨順序改成「越賺錢越優先」，白名單和達標商品放在一起比利潤（白名單不再無條件插隊）；白名單商品還沒查到行情時暫以 10 萬利潤排序。
 // v5.2：盯貨面板新增「不限每小時」（忽略每小時搶貨上限，10 分鐘最多 10 件的保險仍在）和「同一件可再搶」（預設開，剛搶過的商品不再 3 分鐘內跳過）；白名單補貨改成先打開購買視窗、再響提示音和通知，少等幾十毫秒。
 // v5.1：Jhudora 任務頁的物品下面補回「商店精靈 · 保險箱 · 查價」快捷連結（原本只有其他任務頁有）。
@@ -632,12 +640,14 @@
   let lastDeals = [];
   let onDeals = null;   // 補貨監視器掛上：每次算出搶貨清單就呼叫（自動搶用）
   let afterOpen = null; // 補貨監視器掛上：購買視窗被打開後呼叫（自動按 Yes、暫停盯貨用）
-  const openItem = (el) => {
+  const openItem = (el, isAuto = false) => {
     if (!el) return;
-    el.scrollIntoView({ behavior: "instant", block: "center" });
-    el.classList.remove("npt-deal-flash"); void el.offsetWidth; el.classList.add("npt-deal-flash");
-    (el.closest("a") || el).click();
+    (el.closest("a") || el).click(); // 自動搶時最優先立刻觸發點擊，越早啟動驗證越好
     if (afterOpen) { try { afterOpen(el); } catch {} }
+    if (!isAuto) {
+      el.scrollIntoView({ behavior: "instant", block: "center" });
+      el.classList.remove("npt-deal-flash"); void el.offsetWidth; el.classList.add("npt-deal-flash");
+    }
   };
   function dealsPanel(cells, cache) {
     if (!IS_SHOP) return;
@@ -843,6 +853,8 @@
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
     const timing = {}; // 各段時間點（毫秒時間戳），給議價頁顯示
     const cfg = Object.assign({ minSec: 4, maxSec: 5, maxPerHour: 5, noHourCap: false, allowRegrab: true, autoOpen: true, autoYes: true, notify: true, running: true }, jget(KEY_CFG, {}));
+    cfg.minSec = Math.max(2, +cfg.minSec || 4);
+    cfg.maxSec = Math.max(cfg.minSec, +cfg.maxSec || 5);
     const saveCfg = () => jset(KEY_CFG, cfg);
     // 每小時搶貨上限：時間戳存在 Tampermonkey 儲存（跨分頁、重新整理都算）
     const HOUR_KEY = "npt-grab-hour-v1";
@@ -879,6 +891,7 @@
     #srw{position:fixed;right:10px;bottom:10px;z-index:99999;width:270px;font:12px/1.4 system-ui,sans-serif;color:#222;background:#fffdf5;border:2px solid #c0392b;border-radius:8px;box-shadow:0 2px 10px #0004}
     #srw *{box-sizing:border-box}
     #srw .h{display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:#c0392b;color:#fff;border-radius:5px 5px 0 0;font-weight:700;cursor:pointer}
+    #srw .sum{font-size:11px;font-weight:500;opacity:.95;text-decoration:underline dotted;cursor:pointer}
     #srw .b{padding:7px 8px}
     #srw .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:3px 0}
     #srw button{font:inherit;padding:2px 7px;border:1px solid #999;border-radius:4px;background:#fff;cursor:pointer}
@@ -893,7 +906,7 @@
     document.body.classList.add("srw-on");
     const box = document.createElement("div");
     box.id = "srw";
-    box.innerHTML = `<div class="h"><span>🔴 補貨監視器</span><span class="sum">…</span></div>
+    box.innerHTML = `<div class="h"><span>🔴 補貨監視器</span><span class="sum" title="點擊清除此商店補貨計時紀錄">…</span></div>
     <div class="b">
       <div class="row"><span class="st">啟動中</span><span class="last"></span></div>
       <div class="hits"></div>
@@ -903,7 +916,7 @@
         <button class="yes">驗證後自動按 Yes</button>
         <button class="test">測試音</button>
       </div>
-      <div class="row">間隔 <input type="number" class="mn" min="3" max="60" step="0.5"> ~ <input type="number" class="mx" min="3" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方「補貨封鎖」（所有官方商店變空）或限流，最低 3 秒">ⓘ</span></div>
+      <div class="row">間隔 <input type="number" class="mn" min="2" max="60" step="0.5"> ~ <input type="number" class="mx" min="2" max="120" step="0.5"> 秒 <span title="間隔越短越快偵測到補貨，但太頻繁可能被站方「補貨封鎖」（所有官方商店變空）或限流，最低 2 秒">ⓘ</span></div>
       <div class="row">每小時最多搶 <input type="number" class="mh" min="1" max="99" step="1"> 件 <span class="hc"></span> <span title="所有自動搶（白名單補貨、利潤達標）合計，滿了就暫停自動搶；按 Q／去買的手動搶不受限。預設 5 件，避免短時間買太多或被站方盯上">ⓘ</span></div>
       <div class="row">
         <button class="nocap" title="勾起來就不管每小時上限（10 分鐘最多 10 件的保險仍在）">不限每小時</button>
@@ -915,6 +928,15 @@
     document.body.appendChild(box);
     const $ = (s) => box.querySelector(s);
     $(".h").addEventListener("click", () => box.classList.toggle("min"));
+    $(".sum").addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!confirm("要清除這間商店的補貨計時紀錄嗎？")) return;
+      const all = jget(KEY_LOG, {});
+      delete all[shopId];
+      jset(KEY_LOG, all);
+      restockTimes = [];
+      showSummary();
+    });
     const setSt = (t, color) => { const e = $(".st"); e.textContent = t; e.style.color = color || ""; };
     const logLines = [];
     function addLog(t) {
@@ -946,27 +968,49 @@
     $(".test").onclick = () => { ding(2); desktopNotify("測試通知"); };
     $(".mh").onchange = () => { cfg.maxPerHour = Math.max(1, Math.floor(+$(".mh").value || 5)); saveCfg(); refreshButtons(); };
     $(".mn").onchange = $(".mx").onchange = () => {
-      cfg.minSec = Math.max(3, +$(".mn").value || 4);
+      cfg.minSec = Math.max(2, +$(".mn").value || 4);
       cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || cfg.minSec + 1);
       saveCfg(); refreshButtons();
     };
 
-    // ---------- 補貨紀錄 ----------
+    // ---------- 補貨紀錄（排除 >25 分鐘離線空窗與 <45 秒同波重複，改採中位數）----------
+    let restockTimes = jget(KEY_LOG, {})[shopId] || [];
     function recordRestock() {
       const all = jget(KEY_LOG, {});
       const arr = all[shopId] || [];
-      arr.push(Date.now());
-      all[shopId] = arr.slice(-30);
+      const now = Date.now();
+      // 45 秒內的連續變動視為同一波補貨延遲，不重複納入週期計算
+      if (arr.length && now - arr[arr.length - 1] < 45000) return;
+      arr.push(now);
+      restockTimes = arr.slice(-40);
+      all[shopId] = restockTimes;
       jset(KEY_LOG, all);
     }
     function showSummary() {
-      const arr = jget(KEY_LOG, {})[shopId] || [];
-      if (arr.length < 2) { $(".sum").textContent = arr.length ? "1 次補貨紀錄" : ""; return; }
-      const gaps = arr.slice(1).map((t, i) => t - arr[i]);
-      const avg = gaps.reduce((a, b) => a + b, 0) / gaps.length / 60000;
-      $(".sum").textContent = `平均 ${avg.toFixed(1)} 分/次 (${arr.length})`;
+      const arr = restockTimes;
+      const sumEl = $(".sum");
+      if (!arr.length) { sumEl.textContent = "尚無紀錄"; return; }
+      const lastSec = Math.max(0, Math.floor((Date.now() - arr[arr.length - 1]) / 1000));
+      const ago = lastSec < 3600
+        ? `距上次 ${Math.floor(lastSec / 60)}分${String(lastSec % 60).padStart(2, "0")}秒`
+        : "距上次 >1小時";
+      // 只採計 45 秒 ~ 25 分鐘內的正常間隔（排除關分頁／睡覺等離線空窗）
+      const gaps = [];
+      for (let i = 1; i < arr.length; i++) {
+        const g = arr[i] - arr[i - 1];
+        if (g >= 45000 && g <= 25 * 60000) gaps.push(g);
+      }
+      if (!gaps.length) {
+        sumEl.textContent = `${ago} (累積中)`;
+        return;
+      }
+      gaps.sort((a, b) => a - b);
+      const mid = Math.floor(gaps.length / 2);
+      const medMs = gaps.length % 2 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
+      sumEl.textContent = `${ago}｜約 ${(medMs / 60000).toFixed(1)} 分/次 (${gaps.length})`;
     }
     showSummary();
+    setInterval(showSummary, 1000);
 
     // ---------- 命中處理 ----------
     // 網站的購買流程：點商品 → 確認視窗（Cloudflare 驗證）→ 按確認才帶驗證憑證進議價頁。
@@ -974,22 +1018,29 @@
     const findLiveItem = (name) => [...document.querySelectorAll(".shop-item .item-img")].find((i) => norm(i.dataset.name) === norm(name));
     // 等網站自己的驗證通過（Yes 鈕從 disabled 變可按）才按 Yes；60 秒沒通過就放棄，改由你手動處理。
     function autoConfirm() {
-      const t0 = Date.now();
-      const iv = setInterval(() => {
+      const done = () => {
+        obs.disconnect();
+        clearTimeout(to);
+        addLog("驗證已通過，自動按 Yes");
+        timing.yes = Date.now();
+        try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
         const btn = document.getElementById("confirm-link");
-        if (!btn) { clearInterval(iv); return; }
-        if (!btn.disabled) {
-          clearInterval(iv);
-          addLog("驗證已通過，自動按 Yes");
-          timing.yes = Date.now();
-          try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
-          btn.click();
-        } else if (Date.now() - t0 > 60000) {
-          clearInterval(iv);
-          setSt("驗證沒自動通過，請手動處理", "#c0392b");
-          addLog("等驗證超過 60 秒，已放棄自動按 Yes");
-        }
-      }, 25);
+        if (btn) btn.click();
+      };
+      const check = () => {
+        const btn = document.getElementById("confirm-link");
+        if (btn && !btn.disabled) { done(); return true; }
+        return false;
+      };
+      const obs = new MutationObserver(check);
+      const to = setTimeout(() => {
+        obs.disconnect();
+        setSt("驗證沒自動通過，請手動處理", "#c0392b");
+        addLog("等驗證超過 60 秒，已放棄自動按 Yes");
+      }, 60000);
+      if (check()) return;
+      const root = document.getElementById("confirmPurchasePopup") || document.body;
+      obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     }
     // 購買視窗被打開（自動搶、按 Q、清單「去買」都算）：暫停盯貨、縮小面板、驗證後自動按 Yes；
     // 視窗被你取消（關掉）的話，盯貨自動恢復。
@@ -1034,7 +1085,7 @@
         sessionStorage.setItem("npt-shop-url", location.href); // 議價頁結果出來後，回這間商店用
       } catch {}
       addLog(`自動搶：${name}（${why}）`);
-      openItem(el); // afterOpen 會接手：暫停盯貨、驗證後自動按 Yes
+      openItem(el, true); // afterOpen 會接手：暫停盯貨、驗證後自動按 Yes
     }
 
     // 搶貨清單（含最新行情）每次算好就會呼叫這裡：
@@ -1143,6 +1194,13 @@
       try {
         const res = await fetch(location.href, { credentials: "include", cache: "no-store" });
         const html = await res.text();
+        // 商店售罄期間若無新商品，直接略過 DOMParser 整頁解析，降低背景 CPU 負載
+        if (res.ok && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
+          failStreak = 0;
+          $(".last").textContent = "上次檢查 " + new Date().toLocaleTimeString("en-GB");
+          if (!navigating) setSt("盯貨中", "#27ae60");
+          return;
+        }
         const doc = new DOMParser().parseFromString(html, "text/html");
         const items = parseShop(doc);
         const isShopPage = !!(doc.querySelector('form[name="items_for_sale"]') || doc.querySelector(".soldOutMessage"));
