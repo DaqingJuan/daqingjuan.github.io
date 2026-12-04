@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.9
+// @version      5.9.1
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -37,6 +37,7 @@
 //   綠色＝市價 10 萬以上 黃色＝1 萬～10 萬 灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.9.1：商店售罄時左下角面板改成一載入就顯示（原本要等約 10 秒才出現）。
 // v5.9（修正與補強）：
 //   - 商店售罄時，左下角搶貨清單面板（模式選項、白名單、停止搶貨）照樣顯示，不再整個消失。
 //   - 白名單補貨改走「依利潤排序」流程，搶最賺錢的那件（白名單和達標商品一起比），不再固定點白名單裡排最前面的。
@@ -852,6 +853,7 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
   let tries = 0;
   (function start() {
     if (/\/inventory\.phtml/.test(location.pathname) && tries++ < 6) { setTimeout(start, 500); return; } // 先等 Karla 的價格腳本跑完
+    if (!collect().length && IS_SHOP && /[?&]type=shop\b/.test(location.search) && !document.querySelector(".npt-deals")) dealsPanel([], loadCache()); // 售罄：先把面板畫出來，不用等 10 秒
     if (!collect().length && ++tries < 20) { setTimeout(start, 500); return; }
     run();
     // 交易站等頁面會動態換內容（切換分頁、翻頁），有新的東西出現就再跑一次；自己加的標籤不算
