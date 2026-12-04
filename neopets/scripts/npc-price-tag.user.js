@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.8
+// @version      5.9
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -37,6 +37,10 @@
 //   綠色＝市價 10 萬以上 黃色＝1 萬～10 萬 灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.9（修正與補強）：
+//   - 商店售罄時，左下角搶貨清單面板（模式選項、白名單、停止搶貨）照樣顯示，不再整個消失。
+//   - 白名單補貨改走「依利潤排序」流程，搶最賺錢的那件（白名單和達標商品一起比），不再固定點白名單裡排最前面的。
+//   - 補貨判斷遇到超過 1 小時的舊行情一律放行檢查，避免漏搶剛漲價的商品。
 // v5.8（修正搶貨卡死 Bug、智慧變速與冷門店計時）：
 //   - 移除擬真延遲並將 grab() 與 autoConfirm() 改回純同步 0ms 觸發，修正等延遲期間畫面刷新導致 grabbed 永遠卡在 true 不再自動搶的 Bug。
 //   - 智慧變速的補貨後降速改為 6~8 秒（避免漏掉分批進貨的第二批，也能更快察覺中途清倉）；清倉後維持 60 秒內 2~3 秒高速戒備。
@@ -780,7 +784,11 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
   async function run() {
     if (running) return;
     const found = collect().filter((c) => c.name);
-    if (!found.length) return;
+    if (!found.length) {
+      // 商店售罄（畫面上沒有商品）：左下角面板照樣畫出來，才能切換搶貨模式、編輯白名單、停止搶貨
+      if (IS_SHOP && /[?&]type=shop\b/.test(location.search)) dealsPanel([], loadCache());
+      return;
+    }
     running = true;
     try { await work(found); } finally { running = false; }
   }
@@ -1192,6 +1200,12 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
         return;
       }
       if (!cfg.autoOpen) { doAlert(); if (fresh) runSoon(); return; }
+      if (fresh) { // 新庫存已換進畫面：交給搶貨清單依利潤排序，搶最賺錢的那件（白名單和達標商品一起比）
+        pendingKind = "wl"; grabbed = false; skipLogged = false;
+        runSoon();
+        doAlert();
+        return;
+      }
       const live = findLiveItem(hits[0].name);
       if (live) { // 畫面上已有這個商品（含剛換進來的）：先點開購買視窗，再響提示音
         if (!recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨");
@@ -1229,6 +1243,7 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       return changed.some((it) => {
         const h = cache[it.name + "|" + (it.img || "")] || cache[it.name + "|"];
         if (!h) return true;                 // 沒存過行情：保險起見檢查
+        if (Date.now() - h.t > CACHE_MS) return true; // 行情超過 1 小時：可能已過期，保險起見檢查
         if (h.v == null || !it.priceNum) return false;
         if (prefs.hideHts && h.s === "hts") return false;
         return thr != null && h.v - it.priceNum >= thr;
