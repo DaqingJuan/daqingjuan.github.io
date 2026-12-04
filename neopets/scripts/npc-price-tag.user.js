@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.2
+// @version      5.3
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -37,6 +37,7 @@
 //   綠色＝市價 10 萬以上　黃色＝1 萬～10 萬　灰色＝1 萬以下
 // 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
 //
+// v5.3：搶貨順序改成「越賺錢越優先」，白名單和達標商品放在一起比利潤（白名單不再無條件插隊）；白名單商品還沒查到行情時暫以 10 萬利潤排序。
 // v5.2：盯貨面板新增「不限每小時」（忽略每小時搶貨上限，10 分鐘最多 10 件的保險仍在）和「同一件可再搶」（預設開，剛搶過的商品不再 3 分鐘內跳過）；白名單補貨改成先打開購買視窗、再響提示音和通知，少等幾十毫秒。
 // v5.1：Jhudora 任務頁的物品下面補回「商店精靈 · 保險箱 · 查價」快捷連結（原本只有其他任務頁有）。
 // v5.0（拆分）：背包、保險箱、拍賣場、交易站、二手店、Money Tree 這些「只要看行情」的頁面交給獨立腳本「物品行情顯示」（全站純顯示，含拍賣價差、交易站總價、快速存放），
@@ -665,7 +666,7 @@
       if (seen.has(c.el)) continue;
       seen.add(c.el);
       // 排序：純看利潤，最值錢的排第一
-      deals.push({ c, hit, gain, wl, hot, score: gain ?? 0 });
+      deals.push({ c, hit, gain, wl, hot, score: gain ?? (wl ? 100000 : 0) });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); suppressAlert = false; flashTitle(); }
     deals.sort((x, y) => y.score - x.score);
@@ -1047,8 +1048,7 @@
         return;
       }
       const restock = pendingKind !== null;
-      const wlDeal = avail.find((d) => d.wl);
-      const target = wlDeal || avail[0]; // 白名單優先，其次最值錢的達標商品（avail 已依利潤排序）
+      const target = avail[0]; // avail 已依利潤由高到低排序（白名單也一樣，越賺錢越優先）
       if (!target) return;
       // 白名單／很可以買 dealsPanel 已經響過；白名單補貨在重新載入前也已響過。其餘達標商品在這裡補一次提醒。
       const needAlert = pendingKind !== "wl" && !(target.wl || target.hot);
