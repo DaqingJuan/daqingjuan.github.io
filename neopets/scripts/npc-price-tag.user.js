@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      5.9.1
+// @version      6.1.0
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,110 +24,67 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
-// 用法：裝 Tampermonkey → 新增腳本 → 貼上整個檔案 → 存檔。
-// 第一次用之前，先在同一個瀏覽器打開 https://itemdb.com.br 一次（通過 Cloudflare 驗證），
-// itemdb 要求外掛腳本帶著它的登入狀態（cookie）才給查價；沒登入約 24 小時要再開一次，登入的話約 14 天。
-//
-// 標籤顏色（有標價的頁面：NPC 商店、隱密塔、閣樓、圓頂屋）：
-//   紅色＝市價比標價高 5 萬 NP 以上（很可以買）
-//   綠色＝市價比標價高 1 萬 NP 以上（值得搶）
-//   黃色＝市價比標價高，但不到 1 萬
-//   灰色＝市價不比標價高，或查不到行情
-// 沒有標價的頁面（交易站、二手店、Money Tree）：
-//   綠色＝市價 10 萬以上 黃色＝1 萬～10 萬 灰色＝1 萬以下
-// 滑鼠移到標籤上可以看到店價、市價、價差和稀有度。
-//
-// v5.9.1：商店售罄時左下角面板改成一載入就顯示（原本要等約 10 秒才出現）。
-// v5.9（修正與補強）：
-//   - 商店售罄時，左下角搶貨清單面板（模式選項、白名單、停止搶貨）照樣顯示，不再整個消失。
-//   - 白名單補貨改走「依利潤排序」流程，搶最賺錢的那件（白名單和達標商品一起比），不再固定點白名單裡排最前面的。
-//   - 補貨判斷遇到超過 1 小時的舊行情一律放行檢查，避免漏搶剛漲價的商品。
-// v5.8（修正搶貨卡死 Bug、智慧變速與冷門店計時）：
-//   - 移除擬真延遲並將 grab() 與 autoConfirm() 改回純同步 0ms 觸發，修正等延遲期間畫面刷新導致 grabbed 永遠卡在 true 不再自動搶的 Bug。
-//   - 智慧變速的補貨後降速改為 6~8 秒（避免漏掉分批進貨的第二批，也能更快察覺中途清倉）；清倉後維持 60 秒內 2~3 秒高速戒備。
-//   - 補貨計時改為偵測連續盯貨期間（持續盯貨時無論間隔多久皆採計，跨時段歷史紀錄放寬至 90 分鐘內），解決冷門店一直顯示「累積中」的問題。
-// v5.7（新增「停止搶貨」同步按鈕）：
-//   - 右下角「補貨監視器」第一排（緊鄰「暫停盯貨」旁）與左下角「搶貨清單」標題列同步新增「停止搶貨」按鈕。
-//   - 點擊後立即停止所有自動打開購買視窗，但背景仍持續盯貨與發出補貨提醒，按 Q 或「去買」仍可手動搶。
-// v5.6（智慧變速盯貨）：
-//   - 新增「智慧變速」：補貨後 2 分鐘自動降速降低請求數；偵測到商店庫存歸零（清倉）時自動進入 60 秒高速戒備 (2~3 秒)。
-// v5.5（補貨計時精準化）：
-//   - 補貨間隔改用「中位數」計算，並排除 45 秒內的同波重複觸發；標題列新增即時「距上次補貨」讀秒，點擊可清除該店舊紀錄。
-// v5.4（提速與降載優化）：
-//   - 自動搶貨點擊購買視窗時跳過畫面捲動與閃爍動畫；驗證通過後按 Yes 改用 MutationObserver 零延遲監聽按鈕狀態；售罄期間輪詢若無新商品略過 DOMParser。
-// v5.3：搶貨順序改成「越賺錢越優先」，白名單和達標商品放在一起比利潤（白名單不再無條件插隊）；白名單商品還沒查到行情時暫以 10 萬利潤排序。
-// v5.2：盯貨面板新增「不限每小時」（忽略每小時搶貨上限，10 分鐘最多 10 件的保險仍在）和「同一件可再搶」（預設開，剛搶過的商品不再 3 分鐘內跳過）；白名單補貨改成先打開購買視窗、再響提示音和通知，少等幾十毫秒。
-// v5.1：Jhudora 任務頁的物品下面補回「商店精靈 · 保險箱 · 查價」快捷連結（原本只有其他任務頁有）。
-// v5.0（拆分）：背包、保險箱、拍賣場、交易站、二手店、Money Tree 這些「只要看行情」的頁面交給獨立腳本「物品行情顯示」（全站純顯示，含拍賣價差、交易站總價、快速存放），
-//       這支只留要比較「店價 vs 市價」的搶貨頁面：NPC 商店、閣樓、隱密塔、車庫拍賣、索禮任務。功能本身沒變，只是少了那幾個頁面的 @match，免得兩支腳本在同一件物品上重複標價。
-// v4.9（每小時搶貨上限）：右下角面板新增「每小時最多搶 N 件」（預設 5 件，可自己調），所有自動搶（白名單補貨、利潤達標）都算，
-//       用 Tampermonkey 儲存、跨分頁共用，滿了就暫停自動搶並在紀錄裡寫原因（按 Q／去買的手動搶不受限）。原有「10 分鐘最多 10 件」保留。
-// v4.8（放慢盯貨，避免被「補貨封鎖」）：盯貨間隔預設改 4～5 秒（原 2～3 秒），面板最低只能設 3 秒；舊的 2～3 秒設定一律作廢、改用新預設。
-//       原因：站方有「補貨封鎖」機制（短時間刷新商店太頻繁，帳號會暫時看到所有官方商店都是空的），2～3 秒一次有風險。
-// v4.7（提速）：
-//   - 補貨後不再重新載入整頁：直接把背景抓到的新庫存換進畫面、立刻點開購買視窗（省下約 1～3 秒）；抓不到商店表單才退回重新載入。
-//   - 盯貨間隔預設 2～3 秒（原 5～8 秒），面板可調到最低 1 秒；被限流（抓到的不是商店頁）時 15 秒後自動重試，連續 3 次才停。
-//   - 驗證後按 Yes 的偵測從 100 毫秒縮到 25 毫秒。網站自己的 Cloudflare 驗證那段不碰，也不提前取憑證。
-//   - 計時紀錄：偵測→開窗→按 Yes→議價頁載入→送出，每段花幾秒，顯示在議價頁左下角（搭配議價自動填價 v1.6），用來找還慢在哪。
-// v4.6：修正「利潤 1 萬以上商品出現卻沒自動搶」：非手動模式下，只要搶貨清單有達標商品（不論是補貨偵測、刷新頁面或行情稍後才查到）都自動搶，
-//       最值錢的先搶，白名單優先；之前一般載入的頁面只搶白名單。另修正「白名單」模式會把利潤 1 萬以上商品也算進去的錯誤（現在只看白名單）。
-//       手動模式不變：只提醒，按 Q 才搶第一順位。
-// v4.5：自動搶完按「上一頁」回到商店，會接著搶下一件達標商品（剛搶過的那一件 3 分鐘內跳過，不會在同一件上無限迴圈）；
-//       取代 v4.4 的「120 秒整體冷卻」。搭配「議價自動填價」v1.5：議價結果出來後自動點店主圖片回到這間商店，接著搶下一件。
-//       安全上限：10 分鐘內最多自動搶 10 件。瀏覽器把上一頁「原樣凍結還原」時，會自動重新載入再接著搶。
-// v4.4：修正「有利潤商品沒有自動搶」：
-//   - 補貨偵測不再只看白名單：搶貨模式選「利潤 5 萬／1 萬以上」時，任何補貨都會重新載入、用最新行情判斷，有達標商品就響叮咚、打開購買視窗、
-//     等網站驗證通過後自動按 Yes；沒達標就不動作。（有已存行情、確定都沒利潤的補貨不會重新載入）
-//   - 用 Q 或清單「去買」打開購買視窗時，也會等驗證通過後自動按 Yes（面板「驗證後自動按 Yes」可關）。
-//   - 防迴圈：自動搶完按「上一頁」回到商店，120 秒內不會再自動搶；補貨後的自動搶冷卻 15 秒。
-//   - 購買視窗被你取消後，盯貨自動恢復。
-// v4.3：拿掉內建白名單（原本約 460 項），一開始是空的，自己在左下角面板新增；之前已經在面板存過的白名單不受影響。
-// v4.2：搶貨模式多一項「手動（按 Q 才搶）」：補貨只提醒＋重新載入，不自動打開購買視窗，按 Q 才打開第一順位（利潤 1 萬以上、由高到低）。
-// v4.1：搶貨清單新增三種模式（白名單／利潤 5 萬以上／利潤 1 萬以上，預設 1 萬），清單和商店頁面一律依利潤由高到低排序，第一個最值錢。
-// v4.0（併入「補貨監視器」，兩支腳本合成一支）：
-//   - NPC 商店頁（type=shop）背景每 5～8 秒抓一次這間店（不整頁重載，用 Web Worker 計時，分頁在背景也不降速），比對庫存；
-//     白名單商品「新出現」或「庫存變多」→ 響輕柔的叮咚聲、分頁標題閃爍、桌面通知，並（預設）重新載入後自動點開該商品的購買確認視窗，
-//     網站自己的驗證通過、Yes 鈕可按後自動按 Yes 進議價頁（只是進議價頁，不是購買；驗證本身腳本不碰，60 秒沒通過就放棄）。
-//   - 右下角「補貨監視器」面板：暫停、間隔、開關、紀錄、平均補貨間隔。命中後盯貨暫停、面板縮小，處理完按「繼續盯貨」。
-//   - 白名單只留一份（左下角搶貨清單編輯），價格標籤置頂和補貨監視共用；比對忽略大小寫和標點（Youve Been Hexed! = You've Been Hexed!）。
-//   - 內建一份預設白名單（約 460 項）；白名單換了新的儲存位置，原本舊版行情標籤裡存的白名單不會帶過來，請在面板重新貼上。
-//   - 提示音改成輕柔的「叮咚」（白名單兩輪、很可以買一輪）。
-//   - 已安裝獨立的「補貨監視器」的話請移除，否則兩邊會重複響、重複盯貨。
-// v3.0（搶貨加速）：
-//   - 價格先用舊暫存（7 天內）0 秒標好，背景再向 itemdb 更新超過 1 小時的價格，補貨時一進頁面就看得到行情
-//   - 達標商品自動排到商店最前面，沒利潤的淡化（滑鼠移上去恢復），可在左下角面板切換
-//   - 搶貨白名單：在面板「白名單」填英文品名，命中直接紫色標記、置頂、響警報，不用等查價
-//   - 有很可以買（≥5 萬）或白名單商品時響提示音、分頁標題閃「🔴 有貨」
-//   - 鍵盤按 Q 直接打開第一順位商品的購買確認視窗；「去買」不再延遲 0.35 秒
-//   - 確認視窗裡的 Cloudflare 驗證和確認購買，一樣由你自己按
-// v2.7：價格暫存從 6 小時改成 1 小時，itemdb 一有新價格就跟上；左下角清單和標籤提示加上「請自行確認」警語。
-// v2.6：左下角清單每件加上好賣／普通／難賣標籤，以及 🔗 查價（itemdb）、🔗 商店精靈連結。
-// v2.5：NPC 商店商品名稱下面標「好賣／普通／難賣」；利潤 5 萬以上用紅色標「很可以買」。
-// v2.4：NPC 商店左下角列出「利潤 ≥ 1 萬」的商品（由高到低），按「去買」會捲到該商品並打開 Neopets 的購買確認視窗，
-// 確認、驗證、出價都由你自己按。
-// 只顯示資料，不會自動購買或送出。每頁最多向 itemdb 查一次，查過的價格會暫存 1 小時。
+// v6.1.0：
+//   - 盯貨間隔預設改 4～8 秒（舊設定自動換成新預設，其他設定保留）；補貨後 2 分鐘微降速維持 6～8 秒。
+//   - 拿掉清倉後的 2～3 秒高速戒備；改成全店清倉時響一聲、標題閃爍、桌面通知，讓你先準備。
+//   - 連續盯貨滿 1 小時自動休息 5 分鐘（按「暫停盯貨」再「繼續盯貨」可跳過休息）。
+//   - 多分頁時行情快取改為合併寫入，並過濾超過 7 天的過期資料，不再互相覆蓋。
+//   - 背景計時器延後釋放 Blob URL，載入失敗或逾時無回應時自動改用一般計時器，不會整個停住。
+//   - 連線逾時／抓取失敗也會拉長等待（15→30→60 秒），不再照常 4～8 秒一直打。
+//   - 「局部換進商品」的記號用一次就清掉，避免之後多餘的整頁重載。
+//   - 修正補貨觸發整頁重載時提示音被切斷且重載後又靜音的問題（重載後正常補響，局部換進則不重複響）。
 
 (() => {
   "use strict";
 
-  const PROFIT_GOOD = 10000;          // 價差達到這個數字就標綠色
-  const MODE_MIN = { wl: null, "50k": 50000, "10k": 10000, manual: 10000 }; // 搶貨模式的利潤門檻
-  const PROFIT_HOT = 50000;           // 價差達到這個數字就標紅色（很可以買）
-  const CACHE_MS = 60 * 60 * 1000;     // 超過 1 小時的價格背景重查
-  const STALE_MAX_MS = 7 * 24 * 60 * 60 * 1000; // 7 天內的舊價格先拿來 0 秒標示
-  const HOTKEY = "q";                  // NPC 商店：按這個鍵打開第一順位商品（"" = 停用）
+  const PROFIT_GOOD = 10000;
+  const MODE_MIN = { wl: null, "50k": 50000, "10k": 10000, manual: 10000 };
+  const PROFIT_HOT = 50000;
+  const CACHE_MS = 60 * 60 * 1000;
+  const STALE_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+  const HOTKEY = "q";
   const CACHE_KEY = "npt-cache-v1";
   const PREF_KEY = "npt-prefs-v3";
   const WL_KEY = "npt-whitelist-v4";
   const IS_SHOP = /\/objects\.phtml/.test(location.pathname);
 
-  // 面板開關（存在 Tampermonkey 裡）
+  // ---------- 記憶體常駐快取 + 防抖寫入 ----------
+  let memCache = (() => {
+    try { return JSON.parse(GM_getValue(CACHE_KEY, "{}")) || {}; } catch { return {}; }
+  })();
+  let cacheSaveTimer = null, lastDiskMerge = Date.now();
+  // 把別的分頁存進去的較新行情併進記憶體（就地合併，並排除超過 7 天的過期資料）
+  const mergeFromDisk = () => {
+    const now = Date.now();
+    lastDiskMerge = now;
+    try {
+      const disk = JSON.parse(GM_getValue(CACHE_KEY, "{}")) || {};
+      for (const k in disk) {
+        if (disk[k] && now - disk[k].t <= STALE_MAX_MS && (!memCache[k] || disk[k].t > memCache[k].t)) {
+          memCache[k] = disk[k];
+        }
+      }
+    } catch {}
+  };
+  const loadCache = () => { if (Date.now() - lastDiskMerge > 30000) mergeFromDisk(); return memCache; };
+  const flushCache = () => {
+    if (!cacheSaveTimer) return;
+    clearTimeout(cacheSaveTimer);
+    cacheSaveTimer = null;
+    mergeFromDisk(); // 先併入其他分頁的新資料再寫，避免覆蓋
+    try { GM_setValue(CACHE_KEY, JSON.stringify(memCache)); } catch {}
+  };
+  const saveCache = (c) => {
+    if (c !== memCache) Object.assign(memCache, c);
+    clearTimeout(cacheSaveTimer);
+    cacheSaveTimer = setTimeout(flushCache, 1000);
+  };
+  window.addEventListener("pagehide", flushCache);
+
   const prefs = Object.assign({ focusMode: true, hideHts: false, soundAlert: true, mode: "10k" },
     (() => { try { return JSON.parse(GM_getValue(PREF_KEY, "{}")); } catch { return {}; } })());
   const savePrefs = () => { try { GM_setValue(PREF_KEY, JSON.stringify(prefs)); } catch {} };
-  const DEFAULT_WL = ``.split('\n').map((s) => s.trim()).filter(Boolean);
 
-  // 搶貨白名單：完整英文品名，一行一個，不分大小寫、忽略標點；沒有內建清單，自己在左下角面板新增
   const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
   let whitelist = (() => {
     try { const v = JSON.parse(GM_getValue(WL_KEY, "null")); if (Array.isArray(v)) return v; } catch {}
@@ -141,22 +98,19 @@
     try { GM_setValue(WL_KEY, JSON.stringify(whitelist)); } catch {}
   };
 
-  // 補貨命中後重新載入：載入後左下角清單那次提示音不重複響（標題閃爍照常）
+  // 補貨重載後的接續狀態：不再靜音（避免重載前聲音被切斷、重載後又沒聲）；suppressAlert 僅用於局部換進防重複響
   const PENDING_KEY = "npt-pending-hit";
-  let suppressAlert = false, pendingKind = null; // pendingKind：這次載入是哪種補貨重新載入的（wl＝白名單已響過提示音；profit＝利潤判斷）
+  let suppressAlert = false, pendingKind = null;
   try {
     const p = JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null");
-    if (p && Date.now() - p.t < 120000) { pendingKind = p.k || "wl"; suppressAlert = pendingKind === "wl"; }
+    if (p && Date.now() - p.t < 120000) pendingKind = p.k || "wl";
     sessionStorage.removeItem(PENDING_KEY);
   } catch {}
-  // 從議價頁按「上一頁」回來：當成補貨後重新載入處理，接著搶下一件
   try {
     const nav = performance.getEntriesByType("navigation")[0];
     if (pendingKind === null && nav && nav.type === "back_forward" && Date.now() - (+sessionStorage.getItem("npt-last-grab") || 0) < 600000) pendingKind = "profit";
   } catch {}
 
-  // 提示音：輕柔的「叮咚」（正弦波、音量低、尾音淡出）。白名單響兩輪，很可以買響一輪。
-  // 瀏覽器要先在頁面點過一次才肯出聲，所以第一次點擊／按鍵時先把音效環境準備好。
   const alerted = new Set();
   let actx = null;
   function ensureAudio() {
@@ -193,7 +147,6 @@
   }
   const WARN = "⚠ 市價是 itemdb 的參考價，可能有延遲，買賣前請再到商店精靈自行確認。";
 
-  // ---------- 小工具 ----------
   const zh = (n) =>
     n >= 1e8 ? (n / 1e8).toFixed(n >= 1e9 ? 0 : 1).replace(/\.0$/, "") + "億"
     : n >= 1e4 ? (n / 1e4).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, "") + "萬"
@@ -204,7 +157,6 @@
   };
   const num = (s) => +String(s || "0").replace(/[^\d]/g, "") || 0;
 
-  // 圖片元素（img / input）本身不能放子元素，所以外面包一層定位用的 span
   function wrapImg(img) {
     if (img.parentElement.classList.contains("npt-wrap")) return img.parentElement;
     const w = document.createElement("span");
@@ -214,25 +166,20 @@
     return w;
   }
 
-
-  // ---------- 任務頁（廚房、雪精靈、食人樹、Jhudora）：物品要什麼就顯示那個物品的市價 ----------
   const QUEST_PATH = /\/(island\/kitchen|winter\/snowfaerie|halloween\/esophagor|halloween\/witchtower|space\/coincidence|medieval\/earthfaerie|faerieland\/darkfaerie)\.phtml/;
-  // quest item name: prefer <p>, drop icons/symbols (e.g. the swap arrow on Esophagor items) that are not plain English
   const questName = (d) => {
     const c = d.cloneNode(true);
-    c.querySelectorAll(".npt-tag, .npt-note").forEach((x) => x.remove()); // our own price tags must not become part of the name
+    c.querySelectorAll(".npt-tag, .npt-note").forEach((x) => x.remove());
     return (c.querySelector("p")?.textContent || c.textContent).replace(/[^\x20-\x7E]+/g, " ").replace(/\s+/g, " ").trim();
   };
   function collectQuest() {
     if (!QUEST_PATH.test(location.pathname)) return null;
     const out = [];
-    // 廚房、雪精靈：.ingredient-grid 裡每格 = 圖片 + 名稱文字
     document.querySelectorAll(".ingredient-grid > div").forEach((d) => {
       const img = d.querySelector("img");
       if (!img) return;
       out.push({ el: wrapImg(img), name: questName(d), img: imgIdOf(img.src), shopPrice: 0, priced: false, quest: true });
     });
-    // Jhudora：名稱在「Where is my XXX?」這句話裡，圖片是旁邊那一張物品圖
     if (/darkfaerie/.test(location.pathname)) {
       const m = document.body.innerText.match(/Where is my (.+?)\?/);
       const img = m && [...document.querySelectorAll("img")].find((i) =>
@@ -243,7 +190,6 @@
         addQuestLinks(el, m[1].trim());
       }
     }
-    // 其他任務頁（太空船 Coincidence 等）：物品不一定在 .ingredient-grid 裡，改用通用找法，並在每樣物品下面補上查價連結
     if (!out.length && !/darkfaerie/.test(location.pathname)) {
       for (const c of collectGeneric()) {
         if (!c.name) continue;
@@ -253,11 +199,10 @@
     }
     return out;
   }
-  // 在任務物品下面補：商店精靈、保險箱、查價（itemdb）連結
   function addQuestLinks(wrap, name) {
     const host = wrap.parentElement;
     if (!host || host.querySelector(".npt-links")) return;
-    if (host.querySelectorAll("img").length > 2) return; // already has Neopets' own Search Helper icons (Shop Wizard, SDB...)
+    if (host.querySelectorAll("img").length > 2) return;
     const q = encodeURIComponent(name);
     const d = document.createElement("div");
     d.className = "npt-links";
@@ -267,7 +212,6 @@
     host.appendChild(d);
   }
 
-  // 任務頁右下角摘要：材料市價合計（綠＝1 萬內、黃＝5 萬內、紅＝超過 5 萬）
   function questSummary(cells, cache) {
     if (!cells.length || !cells[0].quest) return;
     const seenK = new Set();
@@ -288,9 +232,7 @@
       `<div style="font-size:11px;color:#888;margin-top:3px">市價是 itemdb 的參考價，實際買價以商店精靈為準</div>`);
   }
 
-  // 各種商店頁面：找出每件商品的「標籤要貼的位置、名稱、圖片編號、店價」
   function collect() {
-    // 一般 NPC 商店走最快的路，不做其他頁面的判斷
     if (IS_SHOP) {
       const shop = [...document.querySelectorAll(".shop-item .item-img")].map((el) => ({
         el,
@@ -303,11 +245,11 @@
     }
     const quest = collectQuest();
     if (quest) return quest;
-    // 背包：只補 Karla 價格腳本查不到（顯示「?」，例如放在交易站的物品）或沒有標價的格子
+
     if (/\/inventory\.phtml/.test(location.pathname)) {
       return [...document.querySelectorAll(".grid-item .item-img")].map((el) => {
         const kb = el.querySelector(".idb-price-badge");
-        if (kb && kb.textContent.trim() !== "?") return null; // Karla 已經標好價格
+        if (kb && kb.textContent.trim() !== "?") return null;
         if (kb) kb.style.display = "none";
         return {
           el,
@@ -319,13 +261,11 @@
       }).filter(Boolean);
     }
 
-    // 拍賣場（列表和拍賣精靈搜尋結果）：每列一張 img.ah2_thumb，用「Current Price / 目前價格」那欄當標價
     const aucImgs = [...document.querySelectorAll("img.ah2_thumb")].filter((i) => /\/items\//.test(i.src));
     if (aucImgs.length) {
       return aucImgs.map((img) => {
         const tr = img.closest("tr");
         if (!tr) return null;
-        // 找「Current Price」在第幾欄（標題「Item」橫跨圖片＋名稱兩欄，要把 colspan 算進去）
         const headRow = [...(tr.closest("table")?.rows || [])].find((r) => /Current Price/i.test(r.innerText));
         let pi = 6;
         if (headRow) {
@@ -343,7 +283,6 @@
       }).filter(Boolean);
     }
 
-    // 一般 NPC 商店
     const shop = [...document.querySelectorAll(".shop-item .item-img")].map((el) => ({
       el,
       name: (el.dataset.name || el.closest(".shop-item")?.querySelector(".item-name")?.textContent || "").trim(),
@@ -352,7 +291,6 @@
     }));
     if (shop.length) return shop;
 
-    // 幾乎廢棄的閣樓：li.attic-search-item（oname / oprice 屬性）
     const attic = [...document.querySelectorAll("li.attic-search-item")].map((li) => {
       const img = li.querySelector("img:not(.searchimg)");
       return img && {
@@ -364,7 +302,6 @@
     }).filter(Boolean);
     if (attic.length) return attic;
 
-    // 隱密塔：每格是 td > form > input[type=image]，名稱在 <b>，價格寫在「Cost : 3,000,000 NP」
     if (/hiddentower/.test(location.pathname)) {
       return [...document.querySelectorAll('input[type="image"]')].filter((i) => /\/items\//.test(i.src)).map((inp) => {
         const td = inp.closest("td");
@@ -377,12 +314,9 @@
       }).filter(Boolean);
     }
 
-    // 其他頁面（交易站、圓頂屋車庫拍賣、二手店、Money Tree…）：通用找法
     return collectGeneric();
   }
 
-  // 通用找法：頁面上每張物品圖（images.neopets.com/items/…），往外找「只包含這一張物品圖」的最大區塊，
-  // 從區塊裡找物品名稱（data-item-name、alt、粗體字…）和標價（「1,234 NP」）
   const isItemImg = (el) => {
     if (el.closest(".npt-note, .search-helper") || el.classList.contains("searchimg")) return false;
     const src = el.tagName === "IMG" || el.tagName === "INPUT" ? el.src : el.style.backgroundImage;
@@ -414,7 +348,6 @@
     ].filter(isItemImg);
     const set = new Set(els);
     return els.map((el) => {
-      // 找只含這一張物品圖的最大外框（最多往外 6 層）
       let box = el.parentElement;
       for (let k = 0; k < 6 && box.parentElement; k++) {
         const up = box.parentElement;
@@ -433,8 +366,6 @@
       };
     }).filter(Boolean);
   }
-  const loadCache = () => { try { return JSON.parse(GM_getValue(CACHE_KEY, "{}")); } catch { return {}; } };
-  const saveCache = (c) => { try { GM_setValue(CACHE_KEY, JSON.stringify(c)); } catch {} };
 
   function post(url, body) {
     return new Promise((resolve) => {
@@ -457,12 +388,10 @@
     });
   }
 
-  // itemdb 回傳的格式可能是 { key: item } 或 [item, ...]，兩種都接受
   const itemsOf = (json) => (!json ? [] : Array.isArray(json) ? json : Object.values(json)).filter((x) => x && typeof x === "object" && x.name);
   const priceOf = (it) => (it.price && typeof it.price === "object" ? it.price.value : it.price) ?? null;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  // 一次最多查 100 件；超過就分批，每批之間停 1.5 秒（不要狂查 itemdb）
   async function lookup(list) {
     let all = {}, last = { status: 200, json: {} };
     for (let i = 0; i < list.length; i += 100) {
@@ -476,14 +405,11 @@
   }
 
   async function lookupChunk(list) {
-    // list: [{ name, img }]
-    // 1) v2：用「名稱 + 圖片編號」查，最準（同名不同物品也分得開）
     let r = await post("https://itemdb.com.br/api/v2/items/many", {
       type: "name_image_id",
       data: list.map((x) => [x.name, x.img]),
       intent: "pricer",
     });
-    // 2) 不行的話退回舊版用名稱查
     if (r.status !== 200 || !itemsOf(r.json).length) {
       const r1 = await post("https://itemdb.com.br/api/v1/items/many", { name: list.map((x) => x.name) });
       if (r1.status === 200 && itemsOf(r1.json).length) r = r1;
@@ -491,7 +417,7 @@
     return r;
   }
 
-  // ---------- 畫面 ----------
+  // ---------- 樣式 ----------
   const css = document.createElement("style");
   css.textContent = `
     .npt-host { position: relative; }
@@ -587,6 +513,7 @@
   }
 
   function paint(cells, cache) {
+    const SALE = { ets: ["好賣", "Easy to Sell"], regular: ["普通", "Regular"], hts: ["難賣", "Hard to Sell"] };
     for (const c of cells) {
       const hit = cache[c.key];
       const wl = isWl(c.name);
@@ -609,7 +536,6 @@
         tag.textContent = hit.v.toLocaleString("en-US");
         tag.title = `${c.name}\nQ: ${hit.v.toLocaleString("en-US")} NP` + (hit.r ? `\nr${hit.r}` : "") + "\nitemdb.com.br";
       } else if (c.priced === false || (c.priced === undefined && !c.shopPrice)) {
-        // 沒有標價的頁面：直接看市價高低
         tag.classList.add(hit.v >= 100000 ? "good" : hit.v >= 10000 ? "ok" : "none");
         tag.textContent = zh(hit.v);
         tag.title = `${c.name}\n市價約 ${hit.v.toLocaleString("en-US")} NP` + (hit.r ? `\n稀有度 r${hit.r}` : "") + "\n資料來源 itemdb.com.br\n" + WARN;
@@ -622,7 +548,6 @@
       }
       c.el.classList.add("npt-host");
       c.el.appendChild(tag);
-      const SALE = { ets: ["\u597d\u8ce3", "Easy to Sell"], regular: ["\u666e\u901a", "Regular"], hts: ["\u96e3\u8ce3", "Hard to Sell"] };
       if (hit?.s && SALE[hit.s]) {
         const sb = document.createElement("span");
         sb.className = "npt-sale " + hit.s + (c.quest ? " quest" : "");
@@ -630,7 +555,6 @@
         sb.title = SALE[hit.s][1] + (hit.sp != null ? " (" + hit.sp + "% sold)" : "") + "\nitemdb.com.br";
         c.el.appendChild(sb);
       }
-      // NPC 商店：在商品名稱下面再標一次「好賣／普通／難賣」，字比較大、一眼看得到
       const nameEl = c.el.closest(".shop-item")?.querySelector(".item-name");
       if (nameEl) {
         nameEl.parentElement.querySelector(".npt-sale-txt")?.remove();
@@ -645,28 +569,75 @@
     }
   }
 
-  // ---------- NPC 商店：搶貨清單 ----------
-  // 左下角列出值得買的商品，達標的排到商店最前面、沒利潤的淡化。
-  // 按「去買」或鍵盤 Q = 幫你點那件商品一下，打開 Neopets 的購買確認視窗；
-  // 視窗裡的驗證和確認都由你自己按，腳本不會自動送出。
+  // ---------- NPC 商店：搶貨清單（局部 DOM 更新） ----------
   let topEl = null;
   let wlOpen = false;
   let lastDeals = [];
   let lastCells = null, lastCache = null;
-  let onDeals = null;   // 補貨監視器掛上：每次算出搶貨清單就呼叫（自動搶用）
-  let afterOpen = null; // 補貨監視器掛上：購買視窗被打開後呼叫（自動按 Yes、暫停盯貨用）
-  let getAutoGrab = () => true; // 與補貨監視器的「停止搶貨」同步
+  let onDeals = null;
+  let afterOpen = null;
+  let getAutoGrab = () => true;
   let setAutoGrab = null;
+  let dealsBox = null;
   let syncStopUi = () => { if (lastCells) dealsPanel(lastCells, lastCache); };
+
   const openItem = (el, isAuto = false) => {
     if (!el) return;
-    (el.closest("a") || el).click(); // 自動搶時最優先立刻觸發點擊，越早啟動驗證越好
-    if (afterOpen) { try { afterOpen(el); } catch {} }
+    (el.closest("a") || el).click();
+    if (afterOpen) { try { afterOpen(el, isAuto); } catch {} }
     if (!isAuto) {
       el.scrollIntoView({ behavior: "instant", block: "center" });
       el.classList.remove("npt-deal-flash"); void el.offsetWidth; el.classList.add("npt-deal-flash");
     }
   };
+
+  function ensureDealsBox() {
+    if (dealsBox && dealsBox.isConnected) return dealsBox;
+    const box = document.createElement("div");
+    box.className = "npt-deals";
+    box.innerHTML =
+      `<h4><span class="title"></span>` +
+      `<span class="hbtns"><button type="button" class="stopbtn" title="與右下角補貨監視器同步：停止自動打開購買視窗"></button><button type="button" class="cls" aria-label="關閉">✕</button></span></h4>` +
+      `<div class="stop-notice" hidden>⛔ 自動搶貨已停止（補貨仍會提醒，按 Q 或「去買」可手動搶）</div>` +
+      `<div class="toggles modes">` +
+      [["wl", "白名單"], ["50k", "利潤 5 萬以上"], ["10k", "利潤 1 萬以上"], ["manual", "手動（按 Q 才搶）"]]
+        .map(([v, t]) => `<label><input type="radio" name="npt-mode" value="${v}">${t}</label>`).join("") +
+      `</div>` +
+      `<div class="toggles">` +
+      `<label><input type="checkbox" data-pref="focusMode">依利潤排序＋淡化其他</label>` +
+      `<label><input type="checkbox" data-pref="hideHts">不列難賣</label>` +
+      `<label><input type="checkbox" data-pref="soundAlert">提示音</label>` +
+      `<button type="button" class="wlbtn"></button></div>` +
+      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名，例如\nSnowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>` +
+      `<div class="hk" hidden>⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` +
+      `<div class="rows-wrap"></div>` +
+      `<div class="disc"></div>`;
+    box.querySelector(".disc").textContent = WARN;
+    box.querySelector("h4 button.cls").onclick = () => box.remove();
+    box.querySelector("h4 button.stopbtn").onclick = () => { if (setAutoGrab) setAutoGrab(!getAutoGrab()); };
+    box.querySelectorAll("input[data-pref]").forEach((inp) => {
+      inp.onchange = () => { prefs[inp.dataset.pref] = inp.checked; savePrefs(); if (lastCells) dealsPanel(lastCells, lastCache); };
+    });
+    box.querySelectorAll("input[name=npt-mode]").forEach((r) => {
+      r.onchange = () => { prefs.mode = r.value; savePrefs(); if (lastCells) dealsPanel(lastCells, lastCache); };
+    });
+    const wlBox = box.querySelector(".wlbox");
+    box.querySelector(".wlbtn").onclick = () => {
+      wlOpen = !wlOpen;
+      wlBox.hidden = !wlOpen;
+      if (wlOpen) wlBox.querySelector("textarea").value = whitelist.join("\n");
+    };
+    wlBox.querySelector("button").onclick = () => {
+      saveWl(wlBox.querySelector("textarea").value.split("\n"));
+      wlOpen = false;
+      wlBox.hidden = true;
+      if (lastCells) { paint(lastCells, lastCache); dealsPanel(lastCells, lastCache); }
+    };
+    document.body.appendChild(box);
+    dealsBox = box;
+    return box;
+  }
+
   function dealsPanel(cells, cache) {
     if (!IS_SHOP) return;
     lastCells = cells;
@@ -682,10 +653,10 @@
       const hit = cache[c.key];
       const wl = isWl(c.name);
       const gain = hit && hit.v != null && c.shopPrice ? hit.v - c.shopPrice : null;
-      const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD; // 白名單模式 = null（只看白名單，不看利潤）
+      const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
       const ok = wl || (thr != null && gain != null && gain >= thr && !(prefs.hideHts && hit.s === "hts"));
       if (!ok) {
-        if (prefs.focusMode && hit) c.card?.classList.add("npt-dim"); // 還沒查到價的不淡化
+        if (prefs.focusMode && hit) c.card?.classList.add("npt-dim");
         continue;
       }
       const hot = !wl && gain >= PROFIT_HOT;
@@ -695,56 +666,32 @@
       if ((wl || hot) && !alerted.has(c.key)) { alerted.add(c.key); beep = true; if (wl) beepWl = true; }
       if (seen.has(c.el)) continue;
       seen.add(c.el);
-      // 排序：純看利潤，最值錢的排第一
       deals.push({ c, hit, gain, wl, hot, score: gain ?? (wl ? 100000 : 0) });
     }
-    if (beep) { if (!suppressAlert) alertTone(beepWl); suppressAlert = false; flashTitle(); }
+    if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
+    suppressAlert = false; // 每次算完就清掉，避免沒響到時殘留、吃掉之後的提示音
     deals.sort((x, y) => y.score - x.score);
-    // 商店頁面上的順序也照利潤高到低排（第一個 = 最值錢）
     if (prefs.focusMode) deals.forEach((d, i) => { if (d.c.card) d.c.card.style.order = String(-1000 + i); });
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
     if (onDeals) { try { onDeals(deals); } catch {} }
 
     const autoOn = getAutoGrab();
-    document.querySelector(".npt-deals")?.remove();
-    const box = document.createElement("div");
-    box.className = "npt-deals";
-    box.innerHTML =
-      `<h4><span>${deals.length ? `搶貨清單：${deals.length} 件` : prefs.mode === "wl" ? "目前沒有白名單商品" : `目前沒有利潤 ≥ ${zh(MODE_MIN[prefs.mode] ?? PROFIT_GOOD)} 的商品`}</span>` +
-      `<span class="hbtns"><button type="button" class="stopbtn${autoOn ? "" : " stopped"}" title="與右下角補貨監視器同步：停止自動打開購買視窗">${autoOn ? "停止搶貨" : "恢復搶貨"}</button><button type="button" class="cls" aria-label="關閉">✕</button></span></h4>` +
-      (!autoOn ? `<div class="stop-notice">⛔ 自動搶貨已停止（補貨仍會提醒，按 Q 或「去買」可手動搶）</div>` : "") +
-      `<div class="toggles modes">` +
-      [["wl", "白名單"], ["50k", "利潤 5 萬以上"], ["10k", "利潤 1 萬以上"], ["manual", "手動（按 Q 才搶）"]]
-        .map(([v, t]) => `<label><input type="radio" name="npt-mode" value="${v}"${prefs.mode === v ? " checked" : ""}>${t}</label>`).join("") +
-      `</div>` +
-      `<div class="toggles">` +
-      `<label><input type="checkbox" data-pref="focusMode">依利潤排序＋淡化其他</label>` +
-      `<label><input type="checkbox" data-pref="hideHts">不列難賣</label>` +
-      `<label><input type="checkbox" data-pref="soundAlert">提示音</label>` +
-      `<button type="button" class="wlbtn">白名單 ${whitelist.length}</button></div>` +
-      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名，例如
-Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>` +
-      (deals.length && HOTKEY ? `<div class="hk">⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` : "");
-    box.querySelector("h4 button.cls").onclick = () => box.remove();
-    box.querySelector("h4 button.stopbtn").onclick = () => { if (setAutoGrab) setAutoGrab(!getAutoGrab()); };
-    box.querySelectorAll("input[data-pref]").forEach((inp) => {
-      inp.checked = !!prefs[inp.dataset.pref];
-      inp.onchange = () => { prefs[inp.dataset.pref] = inp.checked; savePrefs(); dealsPanel(cells, cache); };
-    });
-    box.querySelectorAll("input[name=npt-mode]").forEach((r) => {
-      r.onchange = () => { prefs.mode = r.value; savePrefs(); dealsPanel(cells, cache); };
-    });
-    const wlBox = box.querySelector(".wlbox");
-    wlBox.hidden = !wlOpen;
-    wlBox.querySelector("textarea").value = whitelist.join("\n");
-    box.querySelector(".wlbtn").onclick = () => { wlOpen = !wlOpen; wlBox.hidden = !wlOpen; };
-    wlBox.querySelector("button").onclick = () => {
-      saveWl(wlBox.querySelector("textarea").value.split("\n"));
-      wlOpen = false;
-      paint(cells, cache);
-      dealsPanel(cells, cache);
-    };
+    const box = ensureDealsBox();
+    box.querySelector(".title").textContent = deals.length
+      ? `搶貨清單：${deals.length} 件`
+      : prefs.mode === "wl" ? "目前沒有白名單商品" : `目前沒有利潤 ≥ ${zh(MODE_MIN[prefs.mode] ?? PROFIT_GOOD)} 的商品`;
+    const stopBtn = box.querySelector(".stopbtn");
+    stopBtn.textContent = autoOn ? "停止搶貨" : "恢復搶貨";
+    stopBtn.classList.toggle("stopped", !autoOn);
+    box.querySelector(".stop-notice").hidden = autoOn;
+    box.querySelectorAll("input[name=npt-mode]").forEach((r) => { r.checked = prefs.mode === r.value; });
+    box.querySelectorAll("input[data-pref]").forEach((inp) => { inp.checked = !!prefs[inp.dataset.pref]; });
+    box.querySelector(".wlbtn").textContent = `白名單 ${whitelist.length}`;
+    box.querySelector(".wlbox").hidden = !wlOpen;
+    box.querySelector(".hk").hidden = !(deals.length && HOTKEY);
+
+    const frag = document.createDocumentFragment();
     for (const d of deals) {
       const row = document.createElement("div");
       row.className = "row" + (d.wl ? " wl" : d.hot ? " hot" : "");
@@ -763,14 +710,13 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       row.querySelector(".nm").textContent = d.c.name;
       row.querySelector(".nm").title = d.c.name;
       row.querySelector(".go").onclick = () => openItem(d.c.el);
-      box.appendChild(row);
+      frag.appendChild(row);
     }
-    const disc = document.createElement("div");
-    disc.className = "disc";
-    disc.textContent = WARN;
-    box.appendChild(disc);
-    document.body.appendChild(box);
+    const wrap = box.querySelector(".rows-wrap");
+    wrap.textContent = "";
+    wrap.appendChild(frag);
   }
+
   if (IS_SHOP && HOTKEY) {
     document.addEventListener("keydown", (e) => {
       if (e.key.toLowerCase() !== HOTKEY || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
@@ -781,23 +727,27 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     }, true);
   }
 
-  let running = false;
+  // ---------- 主執行流程（pendingRerun 零延遲銜接） ----------
+  let running = false, pendingRerun = false;
   async function run() {
-    if (running) return;
+    if (running) { pendingRerun = true; return; }
     const found = collect().filter((c) => c.name);
     if (!found.length) {
-      // 商店售罄（畫面上沒有商品）：左下角面板照樣畫出來，才能切換搶貨模式、編輯白名單、停止搶貨
       if (IS_SHOP && /[?&]type=shop\b/.test(location.search)) dealsPanel([], loadCache());
       return;
     }
     running = true;
-    try { await work(found); } finally { running = false; }
+    try {
+      await work(found);
+    } finally {
+      running = false;
+      if (pendingRerun) { pendingRerun = false; run(); }
+    }
   }
 
   async function work(found) {
     const cells = found.map((c) => ({ ...c, key: c.name + "|" + (c.img || "") }));
 
-    // Neopets 網站語言不是英文時，商品名稱會變成中文或「????」，itemdb 對不上
     if (cells.filter((c) => /\?\?|[^\x00-\x7F]/.test(c.name)).length > cells.length / 2) {
       note('商品名稱不是英文，查不到行情。請把 Neopets 網站語言改成 <b>English</b>（網頁最下面的語言選單），再重新整理。');
       return;
@@ -806,7 +756,6 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     const cache = loadCache();
     const now = Date.now();
     for (const k in cache) if (!cache[k] || now - cache[k].t > STALE_MAX_MS) delete cache[k];
-    // 先用舊價格（7 天內）立刻標好，超過 1 小時的再到背景重查
     paint(cells, cache);
     questSummary(cells, cache);
     dealsPanel(cells, cache);
@@ -837,7 +786,6 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
         }
         for (const c of need) {
           const got = byKey.get(c.key) || byKey.get(c.name + "|");
-          // 查不到時，有舊價格就先留著舊的（只更新時間），不要蓋成「無行情」
           cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], t: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
@@ -848,69 +796,103 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     }
   }
 
-  // 商店頁有時候會晚一點才把商品畫出來：最多等 10 秒，等到商品出現再跑；
-  // 之後商品列表換新（只看列表本身，不看標籤），再跑一次
   let tries = 0;
   (function start() {
-    if (/\/inventory\.phtml/.test(location.pathname) && tries++ < 6) { setTimeout(start, 500); return; } // 先等 Karla 的價格腳本跑完
-    if (!collect().length && IS_SHOP && /[?&]type=shop\b/.test(location.search) && !document.querySelector(".npt-deals")) dealsPanel([], loadCache()); // 售罄：先把面板畫出來，不用等 10 秒
+    if (/\/inventory\.phtml/.test(location.pathname) && tries++ < 6) { setTimeout(start, 500); return; }
+    if (!collect().length && IS_SHOP && /[?&]type=shop\b/.test(location.search) && !document.querySelector(".npt-deals")) dealsPanel([], loadCache());
     if (!collect().length && ++tries < 20) { setTimeout(start, 500); return; }
     run();
-    // 交易站等頁面會動態換內容（切換分頁、翻頁），有新的東西出現就再跑一次；自己加的標籤不算
+
     const ours = (n) => n.nodeType !== 1 || n.matches(".npt-tag, .npt-sale, .npt-sale-txt, .npt-wrap, .npt-note, .npt-deals, #srw") || n.closest(".npt-note, .npt-deals, #srw");
     let timer = null;
+    const obsTarget = IS_SHOP ? (document.querySelector('form[name="items_for_sale"]') || document.body) : document.body;
     new MutationObserver((muts) => {
       if (!muts.some((m) => [...m.addedNodes].some((n) => !ours(n)))) return;
       clearTimeout(timer); timer = setTimeout(run, 600);
-    }).observe(document.body, { childList: true, subtree: true });
-    // 切換分頁時物品可能只是從隱藏變成顯示（沒有新增東西），所以點擊後也再檢查一次
-    document.addEventListener("click", (e) => {
-      if (e.target.closest?.(".npt-tag, .npt-note, .npt-deals, #srw")) return;
-      clearTimeout(timer); timer = setTimeout(run, 800);
-    }, true);
+    }).observe(obsTarget, { childList: true, subtree: true });
+
+    if (!IS_SHOP) {
+      document.addEventListener("click", (e) => {
+        if (e.target.closest?.(".npt-tag, .npt-note, .npt-deals, #srw")) return;
+        clearTimeout(timer); timer = setTimeout(run, 800);
+      }, true);
+    }
   })();
 
-  // ================= 補貨監視器（v4.0 併入） =================
-  // NPC 商店頁（type=shop）背景每 4～5 秒抓一次這間店，比對庫存。
-  // 白名單商品新出現或庫存變多 → 響提示音、標題閃爍、桌面通知，並（預設）重新載入後自動點開該商品的購買確認視窗；
-  // 網站自己的驗證通過、Yes 鈕可按後自動按 Yes（只是進議價頁，不是購買）。驗證本身腳本不碰。
+  // ================= 補貨監視器 =================
   const WATCH = IS_SHOP && /[?&]type=shop\b/.test(location.search);
   if (WATCH) (function initWatcher() {
-    const KEY_CFG = "srw-config-v3"; // v4.8 預設間隔改 4～5 秒，換新的儲存名稱讓預設生效（舊的 2～3 秒設定作廢）
+    const KEY_CFG = "srw-config-v4"; // v6.1 預設間隔改 4～8 秒：換新儲存名稱，舊設定沿用但間隔換成新預設
     const KEY_LOG = "srw-restock-log-v1";
     const shopId = (location.search.match(/obj_type=(\d+)/) || [, "default"])[1];
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
-    const timing = {}; // 各段時間點（毫秒時間戳），給議價頁顯示
+    const timing = {};
     const cfg = Object.assign({
-      minSec: 4, maxSec: 5, maxPerHour: 5, noHourCap: false, allowRegrab: true,
+      minSec: 4, maxSec: 8, maxPerHour: 5, noHourCap: false, allowRegrab: true,
       autoOpen: true, autoYes: true, notify: true, running: true, smartPace: true,
-    }, jget(KEY_CFG, {}));
+    }, (() => {
+      const v4 = jget(KEY_CFG, null);
+      if (v4) return v4;
+      const old = jget("srw-config-v3", {}) || {};
+      delete old.minSec; delete old.maxSec;
+      return old;
+    })());
     cfg.minSec = Math.max(2, +cfg.minSec || 4);
-    cfg.maxSec = Math.max(cfg.minSec, +cfg.maxSec || 5);
+    cfg.maxSec = Math.max(cfg.minSec, +cfg.maxSec || 8);
     const saveCfg = () => jset(KEY_CFG, cfg);
     getAutoGrab = () => !!cfg.autoOpen;
 
-    // 追蹤連續盯貨起點（包含補貨重整頁面），用來區分「持續盯貨期間的長間隔」與「關分頁離線空窗」
     const ALIVE_KEY = "srw-alive-" + shopId;
     const SINCE_KEY = "srw-since-" + shopId;
-    let watchContinuousSince = Date.now();
+    let watchContinuousSince = Date.now(), prevAlive = 0;
     try {
       const lastAlive = +sessionStorage.getItem(ALIVE_KEY) || 0;
+      prevAlive = lastAlive;
       const prevSince = +sessionStorage.getItem(SINCE_KEY) || 0;
       if (lastAlive && prevSince && Date.now() - lastAlive < 60000) watchContinuousSince = prevSince;
       sessionStorage.setItem(SINCE_KEY, String(watchContinuousSince));
       sessionStorage.setItem(ALIVE_KEY, String(Date.now()));
     } catch {}
 
-    // 每小時搶貨上限：時間戳存在 Tampermonkey 儲存（跨分頁、重新整理都算）
+    // 連續盯貨滿 1 小時休息 5 分鐘。起點跨重新載入保留（離線超過 1 分鐘才重算）
+    const RUN_KEY = "srw-run-since-" + shopId, REST_KEY = "srw-rest-until-" + shopId;
+    const WORK_MS = 60 * 60000, REST_MS = 5 * 60000;
+    let runSince = Date.now(), restUntil = 0;
+    try {
+      if (Date.now() - prevAlive < 60000 || +sessionStorage.getItem(REST_KEY) > Date.now()) {
+        runSince = +sessionStorage.getItem(RUN_KEY) || runSince;
+        restUntil = +sessionStorage.getItem(REST_KEY) || 0;
+      }
+    } catch {}
+    const saveRest = () => { try { sessionStorage.setItem(RUN_KEY, String(runSince)); sessionStorage.setItem(REST_KEY, String(restUntil)); } catch {} };
+    saveRest();
+    const resetRest = () => { runSince = Date.now(); restUntil = 0; saveRest(); };
+    // 回傳還要休息幾毫秒（0＝不用休息）；時間到就開始／結束休息
+    function restLeft() {
+      const now = Date.now();
+      if (restUntil) {
+        if (now < restUntil) return restUntil - now;
+        resetRest();
+        addLog("休息結束，恢復盯貨");
+        return 0;
+      }
+      if (now - runSince >= WORK_MS) {
+        restUntil = now + REST_MS; saveRest();
+        addLog("已連續盯貨 1 小時，休息 5 分鐘（按暫停再繼續可跳過）");
+        return REST_MS;
+      }
+      return 0;
+    }
+
     const HOUR_KEY = "npt-grab-hour-v1";
     const hourGrabs = () => { const a = jget(HOUR_KEY, []); return Array.isArray(a) ? a.filter((t) => Date.now() - t < 3600000) : []; };
     const hourCap = () => Math.max(1, Math.floor(+cfg.maxPerHour || 5));
-    const hourFull = () => !cfg.noHourCap && hourGrabs().length >= hourCap(); // 勾「不限每小時」就永遠不算滿
+    const hourFull = () => !cfg.noHourCap && hourGrabs().length >= hourCap();
     let lastCapLog = 0;
     const capNotice = () => { const n = Date.now(); if (n - lastCapLog > 60000) { lastCapLog = n; addLog(`本小時已自動搶 ${hourGrabs().length} 件，達上限 ${hourCap()} 件，暫停自動搶（按 Q 可手動搶）`); } };
-    let navigating = false; // 命中後暫停盯貨（購買視窗開著）
+    let navigating = false;
+    let usedLiveRefresh = false;
 
     function parseShop(doc) {
       return [...doc.querySelectorAll(".shop-item")].map((el) => {
@@ -932,7 +914,7 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       } catch {}
     }
 
-    // ---------- 面板（右下角）；白名單在左下角「搶貨清單」面板編輯，兩邊共用同一份 ----------
+    // ---------- 右下角面板 ----------
     const st = document.createElement("style");
     st.textContent = `
     #srw{position:fixed;right:10px;bottom:10px;z-index:99999;width:276px;font:12px/1.4 system-ui,sans-serif;color:#222;background:#fffdf5;border:2px solid #c0392b;border-radius:8px;box-shadow:0 2px 10px #0004}
@@ -970,7 +952,7 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       <div class="row">
         <button class="nocap" title="勾起來就不管每小時上限（10 分鐘最多 10 件的保險仍在）">不限每小時</button>
         <button class="regrab" title="剛搶過的同一件商品，3 分鐘內也可以再搶">同一件可再搶</button>
-        <button class="smart" title="補貨後 2 分鐘降速至 6~8 秒；偵測到全店清倉時進入 60 秒高速戒備 (2~3 秒)">智慧變速</button>
+        <button class="smart" title="補貨後 2 分鐘微降速至 6~8 秒">智慧變速</button>
       </div>
       <div class="row wlinfo"></div>
       <div class="log"></div>
@@ -1021,10 +1003,12 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     };
     refreshButtons();
     syncStopUi();
-    setInterval(refreshButtons, 3000); // 白名單在另一個面板改了，這裡的數字跟著更新
+    setInterval(refreshButtons, 3000);
     $(".tgl").onclick = () => {
       if (navigating) { navigating = false; refreshButtons(); updateWatchStatus(); schedule(0); return; }
-      cfg.running = !cfg.running; saveCfg(); refreshButtons(); cfg.running ? schedule(0) : setSt("已暫停盯貨", "#888");
+      cfg.running = !cfg.running; saveCfg(); refreshButtons();
+      if (cfg.running) { resetRest(); schedule(0); }
+      else { cancelSchedule(); setSt("已暫停盯貨", "#888"); }
     };
     $(".stopgrab").onclick = () => setAutoGrab(!cfg.autoOpen);
     $(".yes").onclick = () => { cfg.autoYes = !cfg.autoYes; saveCfg(); refreshButtons(); };
@@ -1035,20 +1019,18 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     $(".mh").onchange = () => { cfg.maxPerHour = Math.max(1, Math.floor(+$(".mh").value || 5)); saveCfg(); refreshButtons(); };
     $(".mn").onchange = $(".mx").onchange = () => {
       cfg.minSec = Math.max(2, +$(".mn").value || 4);
-      cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || cfg.minSec + 1);
+      cfg.maxSec = Math.max(cfg.minSec, +$(".mx").value || 8);
       saveCfg(); refreshButtons();
     };
 
-    // ---------- 補貨紀錄（連續盯貨期間皆採計；歷史跨時段紀錄放寬至 90 分鐘內，排除過夜空窗與 <45 秒同波重複）----------
+    // ---------- 補貨紀錄 ----------
     let restockTimes = jget(KEY_LOG, {})[shopId] || [];
     let lastRestockAt = restockTimes.length ? restockTimes[restockTimes.length - 1] : 0;
-    let clearSprintUntil = 0;
 
     function recordRestock() {
       const all = jget(KEY_LOG, {});
       const arr = all[shopId] || [];
       const now = Date.now();
-      // 45 秒內的連續變動視為同一波補貨延遲，不重複納入週期計算
       if (arr.length && now - arr[arr.length - 1] < 45000) return;
       arr.push(now);
       restockTimes = arr.slice(-40);
@@ -1067,13 +1049,9 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       for (let i = 1; i < arr.length; i++) {
         const g = arr[i] - arr[i - 1];
         if (g < 45000) continue;
-        // 兩次補貨皆在本次連續盯貨期間內（哪怕冷門店 40~60 分鐘）必為真實間隔；歷史跨次紀錄則放寬至 90 分鐘內
         if (arr[i - 1] >= watchContinuousSince || g <= 90 * 60000) gaps.push(g);
       }
-      if (!gaps.length) {
-        sumEl.textContent = `${ago} (等下次補貨)`;
-        return;
-      }
+      if (!gaps.length) { sumEl.textContent = `${ago} (等下次補貨)`; return; }
       gaps.sort((a, b) => a - b);
       const mid = Math.floor(gaps.length / 2);
       const medMs = gaps.length % 2 ? gaps[mid] : (gaps[mid - 1] + gaps[mid]) / 2;
@@ -1083,10 +1061,8 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     setInterval(showSummary, 1000);
 
     // ---------- 命中處理 ----------
-    // 網站的購買流程：點商品 → 確認視窗（Cloudflare 驗證）→ 按確認才帶驗證憑證進議價頁。
-    // 所以不能直接跳議價網址，要在「新鮮的頁面」上點開該商品的確認視窗。
     const findLiveItem = (name) => [...document.querySelectorAll(".shop-item .item-img")].find((i) => norm(i.dataset.name) === norm(name));
-    // 等網站自己的驗證通過（Yes 鈕從 disabled 變可按）後立刻按 Yes；60 秒沒通過就放棄。
+
     function autoConfirm() {
       const done = () => {
         obs.disconnect();
@@ -1112,29 +1088,48 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       const root = document.getElementById("confirmPurchasePopup") || document.body;
       obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     }
-    // 購買視窗被打開（自動搶、按 Q、清單「去買」都算）：暫停盯貨、縮小面板、驗證後自動按 Yes；
-    // 視窗被你取消（關掉）的話，盯貨自動恢復。
-    afterOpen = () => {
+
+    let popupWatchIv = null;
+    afterOpen = (_el, isAuto = false) => {
       timing.open = Date.now();
-      if (Date.now() - (timing.detect || 0) > 60000) delete timing.detect; // 不是補貨偵測觸發的（按 Q／去買），不算偵測時間
+      if (Date.now() - (timing.detect || 0) > 60000) delete timing.detect;
       delete timing.yes;
       navigating = true;
+      const liveAtOpen = usedLiveRefresh;
+      usedLiveRefresh = false;
+      cancelSchedule();
       refreshButtons();
       setSt("已打開購買視窗：完成驗證後自動按 Yes", "#c0392b");
-      box.classList.add("min"); // 縮小面板，避免蓋住購買視窗的按鈕
+      box.classList.add("min");
       if (cfg.autoYes) autoConfirm();
+
+      clearInterval(popupWatchIv);
       const t0 = Date.now();
-      const iv = setInterval(() => {
+      let popupEverVisible = false;
+      popupWatchIv = setInterval(() => {
         const pop = document.getElementById("confirmPurchasePopup");
+        const visible = !!(pop && getComputedStyle(pop).display !== "none");
+        if (visible) popupEverVisible = true;
         if (Date.now() - t0 < 1500) return;
-        if (!pop || getComputedStyle(pop).display === "none") {
-          clearInterval(iv);
-          if (navigating) { navigating = false; refreshButtons(); updateWatchStatus(); addLog("購買視窗已關閉，恢復盯貨"); schedule(0); }
+        if (!visible) {
+          clearInterval(popupWatchIv);
+          popupWatchIv = null;
+          if (isAuto && liveAtOpen && !popupEverVisible) {
+            addLog("局部更新後點擊未跳出視窗，改為整頁重載");
+            reloadFor("profit", "局部更新點擊無效，改為整頁重載…");
+            return;
+          }
+          if (navigating) {
+            navigating = false;
+            refreshButtons();
+            updateWatchStatus();
+            addLog("購買視窗已關閉，恢復盯貨");
+            schedule(0);
+          }
         }
-      }, 400);
+      }, 300);
     };
 
-    // 防迴圈：剛搶過的商品 3 分鐘內跳過（按「上一頁」回來會接著搶下一件，不會在同一件上無限迴圈）
     const LAST_GRAB = "npt-last-grab", GRABBED = "npt-grabbed";
     const grabbedMap = () => { try { return JSON.parse(sessionStorage.getItem(GRABBED) || "{}"); } catch { return {}; } };
     const recentlyGrabbed = (name) => { if (cfg.allowRegrab) return false; const t = grabbedMap()[norm(name)]; return !!t && Date.now() - t < 180000; };
@@ -1143,36 +1138,32 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       try { sessionStorage.setItem(GRABBED, JSON.stringify(m)); sessionStorage.setItem(LAST_GRAB, String(Date.now())); } catch {}
     };
     let grabbed = false, skipLogged = false;
-    // 安全上限：10 分鐘內最多自動搶 10 件（行情是 itemdb 的參考價，萬一判斷偏差也不會一路買下去）
     const GRAB_TIMES = "npt-grab-times";
     const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
+
     function grab(el, name, why) {
       if (!cfg.autoOpen || !el || !el.isConnected) return;
-      if (hourFull()) { capNotice(); return; } // 本小時已達上限：不開購買視窗（不設 grabbed，過一陣子自動恢復）
+      if (hourFull()) { capNotice(); return; }
       grabbed = true; markGrab(name);
       { const a = hourGrabs(); a.push(Date.now()); jset(HOUR_KEY, a); refreshButtons(); }
       try {
         const a = recentGrabs(); a.push(Date.now()); sessionStorage.setItem(GRAB_TIMES, JSON.stringify(a));
-        sessionStorage.setItem("npt-shop-url", location.href); // 議價頁結果出來後，回這間商店用
+        sessionStorage.setItem("npt-shop-url", location.href);
       } catch {}
       addLog(`自動搶：${name}（${why}）`);
-      openItem(el, true); // afterOpen 會接手：暫停盯貨、驗證後自動按 Yes
+      openItem(el, true);
     }
 
-    // 搶貨清單（含最新行情）每次算好就會呼叫這裡：
-    //   非手動模式：只要有達標商品（補貨偵測、刷新頁面、行情稍後才查到都算）就自動搶最值錢的，白名單優先；剛搶過的跳過
-    //   手動模式：補貨後只提醒，按 Q 才搶第一順位
     onDeals = (deals) => {
       if (grabbed || navigating || !deals.length) return;
-      const avail = deals.filter((d) => !recentlyGrabbed(d.c.name)); // 剛搶過的先跳過，接著搶下一件
+      const avail = deals.filter((d) => !recentlyGrabbed(d.c.name));
       if (!avail.length) {
         if (!skipLogged) { skipLogged = true; addLog("達標商品剛搶過，這次不重複搶（按 Q 可手動搶）"); }
         return;
       }
       const restock = pendingKind !== null;
-      const target = avail[0]; // avail 已依利潤由高到低排序（白名單也一樣，越賺錢越優先）
+      const target = avail[0];
       if (!target) return;
-      // 白名單／很可以買 dealsPanel 已經響過；白名單補貨在重新載入前也已響過。其餘達標商品在這裡補一次提醒。
       const needAlert = pendingKind !== "wl" && !(target.wl || target.hot);
       if (prefs.mode === "manual") {
         if (restock && needAlert) { grabbed = true; alertTone(false); flashTitle("有利潤商品 " + target.c.name); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); addLog("手動模式：有達標商品，按 Q 搶第一順位"); }
@@ -1190,62 +1181,64 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       $(".hits").innerHTML = hits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${h.name.replace(/</g, "&lt;")} ×${h.stock}（${h.price} NP）</div>`).join("");
       const msg = hits.map((h) => `${h.name} ×${h.stock}`).join("、");
       addLog("命中 " + msg);
-      // 載入頁面時就有的貨：提示音和自動搶都交給左下角清單那邊（onDeals）處理，這裡只記錄。
       if (initial) return;
-      // 背景偵測到的白名單補貨：馬上提醒。
       const doAlert = () => { alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg); };
       if (navigating) { doAlert(); return; }
       if (prefs.mode === "manual") {
-        doAlert();
-        if (fresh) { runSoon(); setSt("補貨了，按 Q 搶第一順位", "#c0392b"); }
-        else reloadFor("wl", "補貨了，重新載入頁面…按 Q 搶第一順位");
+        if (fresh) { suppressAlert = true; run(); doAlert(); setSt("補貨了，按 Q 搶第一順位", "#c0392b"); }
+        else { desktopNotify(msg); reloadFor("wl", "補貨了，重新載入頁面…按 Q 搶第一順位"); }
         return;
       }
-      if (!cfg.autoOpen) { doAlert(); if (fresh) runSoon(); return; }
-      if (fresh) { // 新庫存已換進畫面：交給搶貨清單依利潤排序，搶最賺錢的那件（白名單和達標商品一起比）
+      if (!cfg.autoOpen) {
+        if (fresh) { suppressAlert = true; run(); }
+        doAlert();
+        return;
+      }
+      if (fresh) {
         pendingKind = "wl"; grabbed = false; skipLogged = false;
-        runSoon();
+        suppressAlert = true; // 由下面的 doAlert() 統一響音，避免 dealsPanel 重複響
+        run();
         doAlert();
         return;
       }
       const live = findLiveItem(hits[0].name);
-      if (live) { // 畫面上已有這個商品（含剛換進來的）：先點開購買視窗，再響提示音
+      if (live) {
         if (!recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨");
         doAlert();
-      } else { doAlert(); reloadFor("wl", "補貨了，重新載入頁面…"); }
+      } else {
+        // 要整頁重載：先送桌面通知，提示音留給重載後的新頁面播（不會被重載切斷）
+        desktopNotify(msg);
+        reloadFor("wl", "補貨了，重新載入頁面…");
+      }
     }
 
     function reloadFor(k, text) {
       navigating = true;
+      cancelSchedule();
+      flushCache();
       try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k })); } catch {}
       setSt(text, "#c0392b");
       location.reload();
     }
-    // 不重新載入：把背景抓到的最新商品列表（新庫存、新購買連結）直接換進畫面，省下整頁載入的 1～3 秒。
-    // 商品在 <form name="items_for_sale"> 裡（售罄時只有一行售罄訊息，補貨後換成商品）。
+
     function refreshLive(doc) {
       try {
         const liveForm = document.querySelector('form[name="items_for_sale"]');
         const newForm = doc.querySelector('form[name="items_for_sale"]');
         if (!liveForm || !newForm || !newForm.querySelector(".shop-item")) return false;
         liveForm.innerHTML = newForm.innerHTML;
+        usedLiveRefresh = true;
         return true;
       } catch { return false; }
     }
-    // 換進新商品後，立刻讓行情標籤／搶貨清單用新畫面重算（它正在查價的話等一下再算）
-    function runSoon(tries) {
-      if (!running) { run(); return; }
-      if ((tries || 0) < 30) setTimeout(() => runSoon((tries || 0) + 1), 100);
-    }
 
-    // 補貨了但沒有白名單商品：搶貨模式看利潤的話，用最新行情判斷（已存的行情確定都沒利潤就不用）
     function mayQualify(changed) {
       const cache = loadCache();
       const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
       return changed.some((it) => {
         const h = cache[it.name + "|" + (it.img || "")] || cache[it.name + "|"];
-        if (!h) return true;                 // 沒存過行情：保險起見檢查
-        if (Date.now() - h.t > CACHE_MS) return true; // 行情超過 1 小時：可能已過期，保險起見檢查
+        if (!h) return true;
+        if (Date.now() - h.t > CACHE_MS) return true;
         if (h.v == null || !it.priceNum) return false;
         if (prefs.hideHts && h.s === "hts") return false;
         return thr != null && h.v - it.priceNum >= thr;
@@ -1258,9 +1251,9 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       const fresh = refreshLive(doc);
       if (hits.length) { hitAlert(hits, false, fresh); return; }
       if (fresh) {
-        pendingKind = "profit"; grabbed = false; skipLogged = false; // 這是補貨觸發的：利潤判斷通過就自動搶（手動模式只提醒）
+        pendingKind = "profit"; grabbed = false; skipLogged = false;
         setSt("補貨了，用最新行情判斷…", "#c0392b");
-        runSoon();
+        run();
       } else reloadFor("profit", "補貨了，重新載入檢查利潤商品…");
     }
 
@@ -1268,21 +1261,24 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       if (navigating || !cfg.running) return;
       const now = Date.now();
       const suffix = cfg.autoOpen ? "" : " (已停止搶貨)";
-      if (cfg.smartPace && now < clearSprintUntil) setSt("高速戒備中 (2~3秒)" + suffix, "#d35400");
-      else if (cfg.smartPace && lastRestockAt && now - lastRestockAt < 120000) setSt("補貨後微降速 (6~8秒)" + suffix, "#2980b9");
+      if (cfg.smartPace && lastRestockAt && now - lastRestockAt < 120000) setSt("補貨後微降速 (6~8秒)" + suffix, "#2980b9");
       else setSt("盯貨中" + suffix, cfg.autoOpen ? "#27ae60" : "#c0392b");
     }
 
-    // ---------- 主迴圈 ----------
+    // ---------- 主迴圈（含 10 秒逾時保護 + 指數退避） ----------
     let prev = null, polling = false, failStreak = 0, backoffMs = 0;
+    const BACKOFF_STEPS = [15000, 30000, 60000];
+
     async function poll() {
       if (polling || navigating || !cfg.running) return;
       polling = true;
+      const ac = new AbortController();
+      const abortTimer = setTimeout(() => ac.abort(), 10000);
       try {
-        const res = await fetch(location.href, { credentials: "include", cache: "no-store" });
+        const res = await fetch(location.href, { credentials: "include", cache: "no-store", signal: ac.signal });
         const html = await res.text();
         try { sessionStorage.setItem(ALIVE_KEY, String(Date.now())); } catch {}
-        // 商店售罄期間若無新商品，直接略過 DOMParser 整頁解析，降低背景 CPU 負載
+
         if (res.ok && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
           failStreak = 0;
           $(".last").textContent = "上次檢查 " + new Date().toLocaleTimeString("en-GB");
@@ -1292,20 +1288,30 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
         const doc = new DOMParser().parseFromString(html, "text/html");
         const items = parseShop(doc);
         const isShopPage = !!(doc.querySelector('form[name="items_for_sale"]') || doc.querySelector(".soldOutMessage"));
+
         if (!res.ok || !isShopPage) {
-          failStreak++;
-          if (failStreak < 3) {
-            backoffMs = 15000; // 可能被限流：15 秒後再試
-            setSt(`抓到的不是商店頁（HTTP ${res.status}），15 秒後重試（${failStreak}/3）`, "#e67e22");
-            addLog(`抓到的不是商店頁（HTTP ${res.status}），退避 15 秒`);
+          if (res.url.includes("login") || (res.ok && html.includes("login.phtml") && !isShopPage)) {
+            cfg.running = false; saveCfg(); refreshButtons(); cancelSchedule();
+            setSt("已停止：帳號似乎已登出，請重新登入", "#c0392b");
+            addLog("停止：偵測到登入頁，請重新登入 Neopets");
+            alertTone(false);
             return;
           }
-          cfg.running = false; saveCfg(); refreshButtons();
-          setSt("已停止：連續 3 次抓到的不是商店頁（登出、限流或驗證？）HTTP " + res.status, "#c0392b");
-          addLog("停止：回傳內容不是商店頁，請手動重新整理檢查");
+          failStreak++;
+          if (failStreak <= BACKOFF_STEPS.length) {
+            backoffMs = BACKOFF_STEPS[failStreak - 1];
+            const sec = backoffMs / 1000;
+            setSt(`異常（HTTP ${res.status}），${sec} 秒後重試（${failStreak}/${BACKOFF_STEPS.length}）`, "#e67e22");
+            addLog(`非商店頁或限流（HTTP ${res.status}），退避 ${sec} 秒`);
+            return;
+          }
+          cfg.running = false; saveCfg(); refreshButtons(); cancelSchedule();
+          setSt("已停止：連續異常（限流或驗證？）HTTP " + res.status, "#c0392b");
+          addLog("停止：連續 3 次退避仍失敗，請手動重新整理檢查");
           alertTone(false);
           return;
         }
+
         failStreak = 0;
         const cur = new Map(items.map((i) => [norm(i.name), i]));
         if (prev === null) {
@@ -1313,10 +1319,9 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
           addLog(items.length ? `開始盯貨：${items.length} 件商品，白名單現貨 ${have.length}` : "開始盯貨：目前售罄，等補貨");
           if (have.length) hitAlert(have, true);
         } else {
-          // 偵測商店全店清倉（庫存從有貨突然變 0）：清倉後極高機率在 1 分鐘內補貨，啟動高速戒備
           if (prev.size > 0 && cur.size === 0) {
-            clearSprintUntil = Date.now() + 60000;
-            addLog("偵測到商店清倉，進入 60 秒高速戒備 (2~3秒)");
+            addLog("全店清倉了，等下一波補貨");
+            if (!navigating) { alertTone(false); flashTitle("全店清倉"); desktopNotify("全店清倉了，準備等下一波補貨"); }
           }
           const changed = [];
           for (const [k, it] of cur) {
@@ -1326,7 +1331,6 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
           if (changed.length) {
             timing.detect = Date.now();
             lastRestockAt = Date.now();
-            clearSprintUntil = 0;
             recordRestock(); showSummary();
             addLog(`補貨偵測：${changed.length} 項變動`);
             const hits = changed.filter((i) => wlSet.has(norm(i.name)));
@@ -1337,9 +1341,14 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
         $(".last").textContent = "上次檢查 " + new Date().toLocaleTimeString("en-GB");
         updateWatchStatus();
       } catch (e) {
-        setSt("抓取失敗，稍後重試", "#e67e22");
-        addLog("錯誤：" + (e && e.message));
+        const isTimeout = e && e.name === "AbortError";
+        failStreak++;
+        backoffMs = BACKOFF_STEPS[Math.min(failStreak, BACKOFF_STEPS.length) - 1];
+        const sec = backoffMs / 1000;
+        setSt(isTimeout ? `連線逾時，${sec} 秒後重試` : `抓取失敗，${sec} 秒後重試`, "#e67e22");
+        addLog((isTimeout ? "錯誤：請求超過 10 秒逾時，已自動中斷" : "錯誤：" + (e && e.message)) + `，退避 ${sec} 秒`);
       } finally {
+        clearTimeout(abortTimer);
         polling = false;
       }
     }
@@ -1347,9 +1356,7 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
     function nextIntervalMs() {
       const now = Date.now();
       if (cfg.smartPace) {
-        if (now < clearSprintUntil) return (2 + Math.random() * 1) * 1000; // 清倉後 60 秒高速戒備：2~3 秒
         if (lastRestockAt && now - lastRestockAt < 120000) {
-          // 補貨後 2 分鐘微降速至 6~8 秒（兼顧防封鎖與捕捉分批補貨／清倉）
           const slowMin = Math.max(cfg.minSec, 6);
           const slowMax = Math.max(cfg.maxSec, slowMin + 2, 8);
           const wait = (slowMin + Math.random() * (slowMax - slowMin)) * 1000;
@@ -1360,28 +1367,66 @@ Snowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>
       return (cfg.minSec + Math.random() * (cfg.maxSec - cfg.minSec)) * 1000;
     }
 
-    // 背景計時器：用 Web Worker，分頁在背景也不會被瀏覽器降速
+    // ---------- 背景計時器（修正 Worker 防疊加 + 支援取消 + 看門狗） ----------
     let worker = null, timeoutId = null;
-    function schedule(ms) {
+    function cancelSchedule() {
       clearTimeout(timeoutId);
-      if (!cfg.running) return;
+      if (worker) worker.postMessage(null);
+    }
+    let expectedAt = 0; // 下一次計時器應該觸發的時間，給看門狗檢查
+    function schedule(ms) {
+      cancelSchedule();
+      expectedAt = 0;
+      if (!cfg.running || navigating) return;
       const wait = ms != null ? ms : nextIntervalMs();
+      expectedAt = Date.now() + wait;
       if (worker) { worker.postMessage(wait); return; }
       timeoutId = setTimeout(tick, wait);
     }
-    async function tick() { await poll(); const w = backoffMs || null; backoffMs = 0; schedule(w); }
+    async function tick() {
+      expectedAt = 0;
+      const r = restLeft();
+      if (r > 0) {
+        if (!navigating && cfg.running) setSt(`休息中，約 ${Math.ceil(r / 60000)} 分鐘後恢復盯貨`, "#888");
+        schedule(Math.min(r, 60000)); // 每分鐘更新一次剩餘時間
+        return;
+      }
+      await poll();
+      const w = backoffMs || null;
+      backoffMs = 0;
+      schedule(w);
+    }
+    // 背景計時器失效時改用一般計時器（不讓監視器默默停住）
+    function dropWorker(why) {
+      if (!worker) return;
+      try { worker.terminate(); } catch {}
+      worker = null;
+      addLog("背景計時器" + why + "，改用一般計時器");
+      schedule(0);
+    }
     try {
-      const blob = new Blob(["onmessage=e=>setTimeout(()=>postMessage(1),e.data)"], { type: "application/javascript" });
-      worker = new Worker(URL.createObjectURL(blob));
-      worker.onmessage = tick;
+      const workerCode = `let id=null;onmessage=e=>{clearTimeout(id);if(e.data===null)return;id=setTimeout(()=>postMessage(1),e.data);};`;
+      const blob = new Blob([workerCode], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      worker = new Worker(url);
+      let revoked = false;
+      worker.onmessage = () => { if (!revoked) { revoked = true; URL.revokeObjectURL(url); } tick(); };
+      worker.onerror = () => dropWorker("載入失敗");
     } catch { worker = null; }
-    // 瀏覽器把上一頁「原樣凍結還原」（腳本不會重跑、畫面是舊的）：重新載入，並接著搶下一件
+    // 看門狗：該觸發卻超過 20 秒沒動靜，就換一般計時器重來
+    setInterval(() => {
+      if (expectedAt && !polling && Date.now() - expectedAt > 20000) {
+        if (worker) dropWorker("沒有回應");
+        else { addLog("計時器沒有回應，重新排程"); schedule(0); }
+      }
+    }, 5000);
+
     window.addEventListener("pageshow", (e) => {
       if (!e.persisted) return;
       try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k: "profit" })); } catch {}
       location.reload();
     });
     schedule(0);
-    if (lastDeals.length) onDeals(lastDeals); // 左下角清單在這之前已經算好的話，補跑一次
+    if (lastDeals.length) onDeals(lastDeals);
   })();
 })();
