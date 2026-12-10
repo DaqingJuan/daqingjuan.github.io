@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.1.0
+// @version      6.1.1
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -23,6 +23,8 @@
 // @downloadURL  https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
+//
+// v6.1.1：修正 Jhudora 任務頁看不到 Search Helper 圖示列（腳本把物品圖片包進 span，害它找不到圖片）；改成不動圖片，Search Helper 沒裝時才補自己的快捷連結。
 //
 // v6.1.0：
 //   - 盯貨間隔預設改 4～8 秒（舊設定自動換成新預設，其他設定保留）；補貨後 2 分鐘微降速維持 6～8 秒。
@@ -166,6 +168,17 @@
     return w;
   }
 
+  // Jhudora 頁：Search Helper 要在「Where is my…」那段文字後面的同層找到 <img>，所以這頁不能把圖片包進 span；
+  // 改放一個零尺寸的定位點在圖片前面，標籤掛在定位點上
+  function anchorImg(img) {
+    const prev = img.previousElementSibling;
+    if (prev && prev.classList.contains("npt-anchor")) return prev;
+    const a = document.createElement("span");
+    a.className = "npt-anchor npt-wrap";
+    img.parentNode.insertBefore(a, img);
+    return a;
+  }
+
   const QUEST_PATH = /\/(island\/kitchen|winter\/snowfaerie|halloween\/esophagor|halloween\/witchtower|space\/coincidence|medieval\/earthfaerie|faerieland\/darkfaerie)\.phtml/;
   const questName = (d) => {
     const c = d.cloneNode(true);
@@ -185,9 +198,10 @@
       const img = m && [...document.querySelectorAll("img")].find((i) =>
         /images\.neopets\.com\/items\//.test(i.src) && !i.closest(".sh-dock, .sh-tile, .npt-note, .search-helper") && i.getBoundingClientRect().width >= 30);
       if (img) {
-        const el = wrapImg(img);
+        const el = anchorImg(img);
         out.push({ el, name: m[1].trim(), img: imgIdOf(img.src), shopPrice: 0, priced: false, quest: true });
-        addQuestLinks(el, m[1].trim());
+        // 有裝 Search Helper 就用它的圖示列；2 秒後還沒出現才補上自己的快捷連結
+        setTimeout(() => { if (!document.querySelector(".search-helper")) addQuestLinks(el, m[1].trim()); }, 2000);
       }
     }
     if (!out.length && !/darkfaerie/.test(location.pathname)) {
@@ -422,6 +436,8 @@
   css.textContent = `
     .npt-host { position: relative; }
     .npt-wrap { position: relative; display: inline-block; line-height: 0; }
+    .npt-anchor { width: 0; height: 0; vertical-align: top; }
+    .npt-anchor .npt-sale { display: none; }
     .npt-tag { position: absolute; top: 2px; left: 2px; z-index: 5; pointer-events: auto;
       font: 700 11px/1.25 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif;
       padding: 2px 5px; border-radius: 6px; color: #fff; background: rgba(90,90,90,.85);
