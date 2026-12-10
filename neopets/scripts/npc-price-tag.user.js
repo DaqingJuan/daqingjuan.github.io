@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.2.0
+// @version      6.5.0
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -23,6 +23,15 @@
 // @downloadURL  https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
+//
+// v6.5.0：
+//   - 局部更新後點擊若 300ms 內未跳出購買視窗，直接判定綁定失效並秒切整頁重載（原需等 1.5 秒）。
+//   - 局部更新換貨時同步清空 MutationObserver 佇列，消除 600ms 後多餘的重複渲染。
+//   - 修正未快取的高價商品被已快取的小利潤商品搶先佔位：仍有未查價商品時，第一輪只立刻搶白名單／5 萬以上，其餘等查完市價再決定。
+//   - 白名單排序優先，多件白名單同時補貨時先搶市價最高者。
+//   - 多分頁跨頁節流協調（BroadcastChannel + localStorage）：全站商店請求至少間隔 2.8 秒，任一分頁觸發限流退避時其他分頁一起冷卻。
+//   - 疑似 RS Ban 偵測：連續空倉滿 45 分鐘後抽查常駐商店，皆售罄就全分頁停手通知。
+//   - 修正異常停止恢復盯貨時未清空舊庫存紀錄的問題。
 //
 // v6.2.0：
 //   - 「帳號登出」「連續異常」造成的停止不再寫進設定：重新整理頁面會自動恢復盯貨；停止期間每 60 秒自動探測，商店頁恢復正常就自動接著盯。
@@ -60,7 +69,6 @@
     try { return JSON.parse(GM_getValue(CACHE_KEY, "{}")) || {}; } catch { return {}; }
   })();
   let cacheSaveTimer = null, lastDiskMerge = Date.now();
-  // 把別的分頁存進去的較新行情併進記憶體（就地合併，並排除超過 7 天的過期資料）
   const mergeFromDisk = () => {
     const now = Date.now();
     lastDiskMerge = now;
@@ -78,7 +86,7 @@
     if (!cacheSaveTimer) return;
     clearTimeout(cacheSaveTimer);
     cacheSaveTimer = null;
-    mergeFromDisk(); // 先併入其他分頁的新資料再寫，避免覆蓋
+    mergeFromDisk();
     try { GM_setValue(CACHE_KEY, JSON.stringify(memCache)); } catch {}
   };
   const saveCache = (c) => {
@@ -105,7 +113,6 @@
     try { GM_setValue(WL_KEY, JSON.stringify(whitelist)); } catch {}
   };
 
-  // 補貨重載後的接續狀態：不再靜音（避免重載前聲音被切斷、重載後又沒聲）；suppressAlert 僅用於局部換進防重複響
   const PENDING_KEY = "npt-pending-hit";
   let suppressAlert = false, pendingKind = null;
   try {
@@ -173,8 +180,6 @@
     return w;
   }
 
-  // Jhudora 頁：Search Helper 要在「Where is my…」那段文字後面的同層找到 <img>，所以這頁不能把圖片包進 span；
-  // 改放一個零尺寸的定位點在圖片前面，標籤掛在定位點上
   function anchorImg(img) {
     const prev = img.previousElementSibling;
     if (prev && prev.classList.contains("npt-anchor")) return prev;
@@ -205,7 +210,6 @@
       if (img) {
         const el = anchorImg(img);
         out.push({ el, name: m[1].trim(), img: imgIdOf(img.src), shopPrice: 0, priced: false, quest: true });
-        // 有裝 Search Helper 就用它的圖示列；2 秒後還沒出現才補上自己的快捷連結
         setTimeout(() => { if (!document.querySelector(".search-helper")) addQuestLinks(el, m[1].trim()); }, 2000);
       }
     }
@@ -411,6 +415,7 @@
   const priceOf = (it) => (it.price && typeof it.price === "object" ? it.price.value : it.price) ?? null;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
   async function lookup(list) {
     let all = {}, last = { status: 200, json: {} };
     for (let i = 0; i < list.length; i += 100) {
@@ -601,6 +606,7 @@
   let setAutoGrab = null;
   let dealsBox = null;
   let syncStopUi = () => { if (lastCells) dealsPanel(lastCells, lastCache); };
+  let shopObserver = null, obsTimer = null, mutatingLive = false;
 
   const openItem = (el, isAuto = false) => {
     if (!el) return;
@@ -659,7 +665,7 @@
     return box;
   }
 
-  function dealsPanel(cells, cache) {
+  function dealsPanel(cells, cache, deferLowDeals = false) {
     if (!IS_SHOP) return;
     lastCells = cells;
     lastCache = cache;
@@ -687,15 +693,18 @@
       if ((wl || hot) && !alerted.has(c.key)) { alerted.add(c.key); beep = true; if (wl) beepWl = true; }
       if (seen.has(c.el)) continue;
       seen.add(c.el);
-      deals.push({ c, hit, gain, wl, hot, score: gain ?? (wl ? 100000 : 0) });
+      deals.push({ c, hit, gain, wl, hot, score: (wl ? 1e12 : 0) + (gain ?? 50000) });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
-    suppressAlert = false; // 每次算完就清掉，避免沒響到時殘留、吃掉之後的提示音
+    suppressAlert = false;
     deals.sort((x, y) => y.score - x.score);
     if (prefs.focusMode) deals.forEach((d, i) => { if (d.c.card) d.c.card.style.order = String(-1000 + i); });
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
-    if (onDeals) { try { onDeals(deals); } catch {} }
+    if (onDeals) {
+      const autoDeals = deferLowDeals ? deals.filter((d) => d.wl || d.hot) : deals;
+      try { onDeals(autoDeals); } catch {}
+    }
 
     const autoOn = getAutoGrab();
     const box = ensureDealsBox();
@@ -754,7 +763,7 @@
     if (running) { pendingRerun = true; return; }
     const found = collect().filter((c) => c.name);
     if (!found.length) {
-      if (IS_SHOP && /[?&]type=shop\b/.test(location.search)) dealsPanel([], loadCache());
+      if (IS_SHOP && /[?&]type=shop\b/.test(location.search)) dealsPanel([], loadCache(), false);
       return;
     }
     running = true;
@@ -777,9 +786,6 @@
     const cache = loadCache();
     const now = Date.now();
     for (const k in cache) if (!cache[k] || now - cache[k].t > STALE_MAX_MS) delete cache[k];
-    paint(cells, cache);
-    questSummary(cells, cache);
-    dealsPanel(cells, cache);
 
     const need = [];
     const seen = new Set();
@@ -788,14 +794,21 @@
       if ((!h || h.s === undefined || now - h.t > CACHE_MS) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
     }
 
+    paint(cells, cache);
+    questSummary(cells, cache);
+    dealsPanel(cells, cache, need.length > 0);
+
     if (need.length) {
       const r = await lookup(need.map((c) => ({ name: c.name, img: c.img })));
       if (r.status === 401 || r.status === 403) {
         note('查不到行情：itemdb 需要先驗證。請先打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 一次，通過驗證後再重新整理這頁。');
+        dealsPanel(cells, cache, false);
       } else if (r.status === 429) {
         note("itemdb 暫時限制查詢次數（查太頻繁），等幾分鐘再重新整理。");
+        dealsPanel(cells, cache, false);
       } else if (r.status !== 200) {
         note(`查行情失敗（狀態碼 ${r.status || "連不上"}）。可以先打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 看看是否正常。`);
+        dealsPanel(cells, cache, false);
       } else {
         const items = itemsOf(r.json);
         const byKey = new Map();
@@ -812,7 +825,7 @@
         saveCache(cache);
         paint(cells, cache);
         questSummary(cells, cache);
-        dealsPanel(cells, cache);
+        dealsPanel(cells, cache, false);
       }
     }
   }
@@ -820,22 +833,23 @@
   let tries = 0;
   (function start() {
     if (/\/inventory\.phtml/.test(location.pathname) && tries++ < 6) { setTimeout(start, 500); return; }
-    if (!collect().length && IS_SHOP && /[?&]type=shop\b/.test(location.search) && !document.querySelector(".npt-deals")) dealsPanel([], loadCache());
+    if (!collect().length && IS_SHOP && /[?&]type=shop\b/.test(location.search) && !document.querySelector(".npt-deals")) dealsPanel([], loadCache(), false);
     if (!collect().length && ++tries < 20) { setTimeout(start, 500); return; }
     run();
 
     const ours = (n) => n.nodeType !== 1 || n.matches(".npt-tag, .npt-sale, .npt-sale-txt, .npt-wrap, .npt-note, .npt-deals, #srw") || n.closest(".npt-note, .npt-deals, #srw");
-    let timer = null;
     const obsTarget = IS_SHOP ? (document.querySelector('form[name="items_for_sale"]') || document.body) : document.body;
-    new MutationObserver((muts) => {
+    shopObserver = new MutationObserver((muts) => {
+      if (mutatingLive) return;
       if (!muts.some((m) => [...m.addedNodes].some((n) => !ours(n)))) return;
-      clearTimeout(timer); timer = setTimeout(run, 600);
-    }).observe(obsTarget, { childList: true, subtree: true });
+      clearTimeout(obsTimer); obsTimer = setTimeout(run, 600);
+    });
+    shopObserver.observe(obsTarget, { childList: true, subtree: true });
 
     if (!IS_SHOP) {
       document.addEventListener("click", (e) => {
         if (e.target.closest?.(".npt-tag, .npt-note, .npt-deals, #srw")) return;
-        clearTimeout(timer); timer = setTimeout(run, 800);
+        clearTimeout(obsTimer); obsTimer = setTimeout(run, 800);
       }, true);
     }
   })();
@@ -843,7 +857,7 @@
   // ================= 補貨監視器 =================
   const WATCH = IS_SHOP && /[?&]type=shop\b/.test(location.search);
   if (WATCH) (function initWatcher() {
-    const KEY_CFG = "srw-config-v4"; // v6.1 預設間隔改 4～8 秒：換新儲存名稱，舊設定沿用但間隔換成新預設
+    const KEY_CFG = "srw-config-v4";
     const KEY_LOG = "srw-restock-log-v1";
     const shopId = (location.search.match(/obj_type=(\d+)/) || [, "default"])[1];
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
@@ -862,8 +876,78 @@
     cfg.minSec = Math.max(2, +cfg.minSec || 4);
     cfg.maxSec = Math.max(cfg.minSec, +cfg.maxSec || 8);
     const saveCfg = () => jset(KEY_CFG, cfg);
-    let halted = false, haltTimer = null; // 自動停止旗標（見下方 haltWatch）
+    let halted = false, haltTimer = null;
     getAutoGrab = () => !!cfg.autoOpen;
+
+    // ---------- 多分頁跨頁節流與狀態協調（BroadcastChannel + localStorage 樂觀鎖） ----------
+    const COORD_KEY = "npt-global-coord-v1";
+    const TAB_ID = shopId + "-" + Math.random().toString(36).slice(2, 8);
+    const GLOBAL_MIN_GAP_MS = 2800;
+    const readCoord = () => {
+      try { return JSON.parse(localStorage.getItem(COORD_KEY) || "{}") || {}; } catch { return {}; }
+    };
+    const writeCoord = (patch) => {
+      const next = Object.assign(readCoord(), patch);
+      try { localStorage.setItem(COORD_KEY, JSON.stringify(next)); } catch {}
+      return next;
+    };
+    let bc = null;
+    try {
+      bc = new BroadcastChannel("npt-shop-coord-v1");
+      bc.onmessage = (e) => {
+        const msg = e.data;
+        if (!msg || msg.tabId === TAB_ID) return;
+        if (msg.type === "cooldown" && msg.until > Date.now() && !halted && cfg.running && !navigating) {
+          const waitSec = Math.ceil((msg.until - Date.now()) / 1000);
+          addLog(`其他分頁觸發限流冷卻，本頁同步退避 ${waitSec} 秒`);
+          schedule(msg.until - Date.now() + 300 + Math.floor(Math.random() * 700));
+        } else if (msg.type === "rsban" && !halted) {
+          haltWatch("其他分頁偵測到疑似 RS Ban，本頁同步停止", "停止：其他分頁抽查確認疑似 RS Ban，全分頁自動停手", true);
+        }
+      };
+    } catch {}
+    window.addEventListener("storage", (e) => {
+      if (e.key !== COORD_KEY || !e.newValue) return;
+      try {
+        const data = JSON.parse(e.newValue);
+        if (!data || data.tabId === TAB_ID) return;
+        if (data.rsBanAt && Date.now() - data.rsBanAt < 600000 && !halted) {
+          haltWatch("其他分頁偵測到疑似 RS Ban，本頁同步停止", "停止：其他分頁抽查確認疑似 RS Ban，全分頁自動停手", true);
+          return;
+        }
+        if (data.cooldownUntil > Date.now() && !halted && cfg.running && !navigating) {
+          schedule(data.cooldownUntil - Date.now() + 300 + Math.floor(Math.random() * 700));
+        }
+      } catch {}
+    });
+
+    async function claimPollSlot() {
+      const now = Date.now();
+      const c = readCoord();
+      if (c.cooldownUntil && now < c.cooldownUntil) {
+        return { ok: false, waitMs: (c.cooldownUntil - now) + 250 + Math.floor(Math.random() * 600), reason: "cooldown" };
+      }
+      const earliest = Math.max((c.lastPollAt || 0) + GLOBAL_MIN_GAP_MS, c.inflightUntil || 0);
+      if (now < earliest) {
+        return { ok: false, waitMs: (earliest - now) + 150 + Math.floor(Math.random() * 450), reason: "gap" };
+      }
+      writeCoord({ lastPollAt: now, inflightUntil: now + 3500, tabId: TAB_ID });
+      await sleep(25);
+      if (readCoord().tabId !== TAB_ID) {
+        return { ok: false, waitMs: 1100 + Math.floor(Math.random() * 900), reason: "race" };
+      }
+      try { bc?.postMessage({ type: "poll_start", tabId: TAB_ID, at: now }); } catch {}
+      return { ok: true };
+    }
+    function releasePollSlot(cooldownMs = 0) {
+      const now = Date.now();
+      const c = readCoord();
+      const until = cooldownMs > 0 ? Math.max(c.cooldownUntil || 0, now + cooldownMs) : (c.cooldownUntil || 0);
+      writeCoord({ lastPollAt: now, inflightUntil: 0, cooldownUntil: until });
+      if (cooldownMs > 0) {
+        try { bc?.postMessage({ type: "cooldown", tabId: TAB_ID, until }); } catch {}
+      }
+    }
 
     const ALIVE_KEY = "srw-alive-" + shopId;
     const SINCE_KEY = "srw-since-" + shopId;
@@ -877,20 +961,37 @@
       sessionStorage.setItem(ALIVE_KEY, String(Date.now()));
     } catch {}
 
-    // 連續盯貨滿 1 小時休息 5 分鐘。起點跨重新載入保留（離線超過 1 分鐘才重算）
+    // 連續盯貨滿 1 小時休息 5 分鐘（起點跨重新載入保留）
     const RUN_KEY = "srw-run-since-" + shopId, REST_KEY = "srw-rest-until-" + shopId;
-    const WORK_MS = 60 * 60000, REST_MS = 5 * 60000;
+    const WORK_DUR_KEY = "srw-work-dur-" + shopId, REST_DUR_KEY = "srw-rest-dur-" + shopId;
+    const randWorkMs = () => 60 * 60000;
+    const randRestMs = () => 5 * 60000;
     let runSince = Date.now(), restUntil = 0;
+    let workLimitMs = randWorkMs(), restDurMs = randRestMs();
     try {
       if (Date.now() - prevAlive < 60000 || +sessionStorage.getItem(REST_KEY) > Date.now()) {
         runSince = +sessionStorage.getItem(RUN_KEY) || runSince;
         restUntil = +sessionStorage.getItem(REST_KEY) || 0;
+        workLimitMs = +sessionStorage.getItem(WORK_DUR_KEY) || workLimitMs;
+        restDurMs = +sessionStorage.getItem(REST_DUR_KEY) || restDurMs;
       }
     } catch {}
-    const saveRest = () => { try { sessionStorage.setItem(RUN_KEY, String(runSince)); sessionStorage.setItem(REST_KEY, String(restUntil)); } catch {} };
+    const saveRest = () => {
+      try {
+        sessionStorage.setItem(RUN_KEY, String(runSince));
+        sessionStorage.setItem(REST_KEY, String(restUntil));
+        sessionStorage.setItem(WORK_DUR_KEY, String(workLimitMs));
+        sessionStorage.setItem(REST_DUR_KEY, String(restDurMs));
+      } catch {}
+    };
     saveRest();
-    const resetRest = () => { runSince = Date.now(); restUntil = 0; saveRest(); };
-    // 回傳還要休息幾毫秒（0＝不用休息）；時間到就開始／結束休息
+    const resetRest = () => {
+      runSince = Date.now();
+      restUntil = 0;
+      workLimitMs = randWorkMs();
+      restDurMs = randRestMs();
+      saveRest();
+    };
     function restLeft() {
       const now = Date.now();
       if (restUntil) {
@@ -899,10 +1000,10 @@
         addLog("休息結束，恢復盯貨");
         return 0;
       }
-      if (now - runSince >= WORK_MS) {
-        restUntil = now + REST_MS; saveRest();
-        addLog("已連續盯貨 1 小時，休息 5 分鐘（按暫停再繼續可跳過）");
-        return REST_MS;
+      if (now - runSince >= workLimitMs) {
+        restUntil = now + restDurMs; saveRest();
+        addLog(`已連續盯貨 ${Math.round(workLimitMs / 60000)} 分鐘，休息 ${Math.round(restDurMs / 60000)} 分鐘（按暫停再繼續可跳過）`);
+        return restDurMs;
       }
       return 0;
     }
@@ -915,6 +1016,7 @@
     const capNotice = () => { const n = Date.now(); if (n - lastCapLog > 60000) { lastCapLog = n; addLog(`本小時已自動搶 ${hourGrabs().length} 件，達上限 ${hourCap()} 件，暫停自動搶（按 Q 可手動搶）`); } };
     let navigating = false;
     let usedLiveRefresh = false;
+    let lastPendingKind = "profit";
 
     function parseShop(doc) {
       return [...doc.querySelectorAll(".shop-item")].map((el) => {
@@ -928,10 +1030,10 @@
         };
       }).filter((i) => i.name);
     }
-    function desktopNotify(msg) {
+    function desktopNotify(msg, title = "Neopets 補貨") {
       if (!cfg.notify || !("Notification" in window)) return;
       try {
-        if (Notification.permission === "granted") new Notification("Neopets 補貨", { body: msg });
+        if (Notification.permission === "granted") new Notification(title, { body: msg });
         else if (Notification.permission === "default") Notification.requestPermission();
       } catch {}
     }
@@ -971,7 +1073,7 @@
         <button class="yes">自動按 Yes</button>
         <button class="test">測試音</button>
       </div>
-      <div class="row">間隔 <input type="number" class="mn" min="2" max="60" step="0.5"> ~ <input type="number" class="mx" min="2" max="120" step="0.5"> 秒 <span title="一般盯貨間隔（最低 2 秒）">ⓘ</span></div>
+      <div class="row">間隔 <input type="number" class="mn" min="2" max="60" step="0.5"> ~ <input type="number" class="mx" min="2" max="120" step="0.5"> 秒 <span title="盯貨間隔（最低 2 秒）">ⓘ</span></div>
       <div class="row">每小時最多搶 <input type="number" class="mh" min="1" max="99" step="1"> 件 <span class="hc"></span> <span title="所有自動搶（白名單補貨、利潤達標）合計，滿了就暫停自動搶；按 Q／去買的手動搶不受限">ⓘ</span></div>
       <div class="row">
         <button class="nocap" title="勾起來就不管每小時上限（10 分鐘最多 10 件的保險仍在）">不限每小時</button>
@@ -1089,18 +1191,24 @@
     const findLiveItem = (name) => [...document.querySelectorAll(".shop-item .item-img")].find((i) => norm(i.dataset.name) === norm(name));
 
     function autoConfirm() {
-      const done = () => {
+      let clicked = false;
+      const triggerClick = async () => {
+        if (clicked) return;
+        clicked = true;
         obs.disconnect();
         clearTimeout(to);
-        addLog("驗證已通過，自動按 Yes");
-        timing.yes = Date.now();
-        try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+        if (!cfg.autoYes) return;
         const btn = document.getElementById("confirm-link");
-        if (btn) btn.click();
+        if (btn && !btn.disabled) {
+          addLog("驗證已通過，自動按 Yes");
+          timing.yes = Date.now();
+          try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+          btn.click();
+        }
       };
       const check = () => {
         const btn = document.getElementById("confirm-link");
-        if (btn && !btn.disabled) { done(); return true; }
+        if (btn && !btn.disabled) { triggerClick(); return true; }
         return false;
       };
       const obs = new MutationObserver(check);
@@ -1135,15 +1243,18 @@
         const pop = document.getElementById("confirmPurchasePopup");
         const visible = !!(pop && getComputedStyle(pop).display !== "none");
         if (visible) popupEverVisible = true;
-        if (Date.now() - t0 < 1500) return;
+        const elapsed = Date.now() - t0;
+        if (isAuto && liveAtOpen && !popupEverVisible && elapsed >= 300) {
+          clearInterval(popupWatchIv);
+          popupWatchIv = null;
+          addLog("局部更新後點擊未跳出視窗，改為整頁重載");
+          reloadFor(lastPendingKind || "profit", "局部更新點擊無效，改為整頁重載…");
+          return;
+        }
+        if (elapsed < 1500) return;
         if (!visible) {
           clearInterval(popupWatchIv);
           popupWatchIv = null;
-          if (isAuto && liveAtOpen && !popupEverVisible) {
-            addLog("局部更新後點擊未跳出視窗，改為整頁重載");
-            reloadFor("profit", "局部更新點擊無效，改為整頁重載…");
-            return;
-          }
           if (navigating) {
             navigating = false;
             refreshButtons();
@@ -1152,7 +1263,7 @@
             schedule(0);
           }
         }
-      }, 300);
+      }, 100);
     };
 
     const LAST_GRAB = "npt-last-grab", GRABBED = "npt-grabbed";
@@ -1166,10 +1277,18 @@
     const GRAB_TIMES = "npt-grab-times";
     const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
 
-    function grab(el, name, why) {
+    async function grab(el, name, why, priority = false) {
       if (!cfg.autoOpen || !el || !el.isConnected) return;
       if (hourFull()) { capNotice(); return; }
-      grabbed = true; markGrab(name);
+      grabbed = true;
+      setSt(`準備搶購：${name}…`, "#c0392b");
+      if (!cfg.autoOpen || !cfg.running || halted || navigating || !el.isConnected) {
+        grabbed = false;
+        updateWatchStatus();
+        return;
+      }
+      if (hourFull()) { grabbed = false; capNotice(); return; }
+      markGrab(name);
       { const a = hourGrabs(); a.push(Date.now()); jset(HOUR_KEY, a); refreshButtons(); }
       try {
         const a = recentGrabs(); a.push(Date.now()); sessionStorage.setItem(GRAB_TIMES, JSON.stringify(a));
@@ -1199,15 +1318,21 @@
       if (recentGrabs().length >= 10) { addLog("10 分鐘內已自動搶 10 件，達上限，不再自動搶"); grabbed = true; return; }
       if (needAlert) { alertTone(false); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); }
       $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${target.c.name.replace(/</g, "&lt;")}</div>`;
-      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"));
+      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"), !!(target.wl || target.hot));
     };
 
     function hitAlert(hits, initial, fresh) {
-      $(".hits").innerHTML = hits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${h.name.replace(/</g, "&lt;")} ×${h.stock}（${h.price} NP）</div>`).join("");
-      const msg = hits.map((h) => `${h.name} ×${h.stock}`).join("、");
+      const cNow = loadCache();
+      const sortedHits = [...hits].sort((a, b) => {
+        const va = (cNow[a.name + "|" + (a.img || "")] || cNow[a.name + "|"])?.v ?? 0;
+        const vb = (cNow[b.name + "|" + (b.img || "")] || cNow[b.name + "|"])?.v ?? 0;
+        return vb - va;
+      });
+      $(".hits").innerHTML = sortedHits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${h.name.replace(/</g, "&lt;")} ×${h.stock}（${h.price} NP）</div>`).join("");
+      const msg = sortedHits.map((h) => `${h.name} ×${h.stock}`).join("、");
       addLog("命中 " + msg);
       if (initial) return;
-      const doAlert = () => { alertTone(true); flashTitle("補貨 " + hits[0].name); desktopNotify(msg); };
+      const doAlert = () => { alertTone(true); flashTitle("補貨 " + sortedHits[0].name); desktopNotify(msg); };
       if (navigating) { doAlert(); return; }
       if (prefs.mode === "manual") {
         if (fresh) { suppressAlert = true; run(); doAlert(); setSt("補貨了，按 Q 搶第一順位", "#c0392b"); }
@@ -1220,18 +1345,17 @@
         return;
       }
       if (fresh) {
-        pendingKind = "wl"; grabbed = false; skipLogged = false;
-        suppressAlert = true; // 由下面的 doAlert() 統一響音，避免 dealsPanel 重複響
+        pendingKind = "wl"; lastPendingKind = "wl"; grabbed = false; skipLogged = false;
+        suppressAlert = true;
         run();
         doAlert();
         return;
       }
-      const live = findLiveItem(hits[0].name);
+      const live = findLiveItem(sortedHits[0].name);
       if (live) {
-        if (!recentlyGrabbed(hits[0].name)) grab(live, hits[0].name, "白名單補貨");
+        if (!recentlyGrabbed(sortedHits[0].name)) grab(live, sortedHits[0].name, "白名單補貨", true);
         doAlert();
       } else {
-        // 要整頁重載：先送桌面通知，提示音留給重載後的新頁面播（不會被重載切斷）
         desktopNotify(msg);
         reloadFor("wl", "補貨了，重新載入頁面…");
       }
@@ -1251,10 +1375,17 @@
         const liveForm = document.querySelector('form[name="items_for_sale"]');
         const newForm = doc.querySelector('form[name="items_for_sale"]');
         if (!liveForm || !newForm || !newForm.querySelector(".shop-item")) return false;
+        mutatingLive = true;
+        clearTimeout(obsTimer);
         liveForm.innerHTML = newForm.innerHTML;
+        if (shopObserver) shopObserver.takeRecords();
+        mutatingLive = false;
         usedLiveRefresh = true;
         return true;
-      } catch { return false; }
+      } catch {
+        mutatingLive = false;
+        return false;
+      }
     }
 
     function mayQualify(changed) {
@@ -1276,7 +1407,7 @@
       const fresh = refreshLive(doc);
       if (hits.length) { hitAlert(hits, false, fresh); return; }
       if (fresh) {
-        pendingKind = "profit"; grabbed = false; skipLogged = false;
+        pendingKind = "profit"; lastPendingKind = "profit"; grabbed = false; skipLogged = false;
         setSt("補貨了，用最新行情判斷…", "#c0392b");
         run();
       } else reloadFor("profit", "補貨了，重新載入檢查利潤商品…");
@@ -1290,24 +1421,115 @@
       else setSt("盯貨中" + suffix, cfg.autoOpen ? "#27ae60" : "#c0392b");
     }
 
-    // ---------- 主迴圈（含 10 秒逾時保護 + 指數退避） ----------
-    let prev = null, polling = false, failStreak = 0, backoffMs = 0;
-    // 自動停止（登入頁／連續異常）用旗標，不寫進設定：重新整理後會自動恢復盯貨；每 60 秒自動探測，恢復正常就接著盯
+    // ---------- 疑似 RS Ban 自動偵測與哨兵抽查 ----------
+    const RS_BAN_EMPTY_MS = 45 * 60000;
+    const RS_BAN_MIN_POLLS = 120;
+    const CANARY_SHOP_IDS = ["7", "4", "30", "42"];
+    let activeEmptyMs = 0, emptyPollCount = 0, lastEmptyCheckAt = 0, canaryRunning = false;
+
+    function resetEmptyStreak(stockSeen = false) {
+      activeEmptyMs = 0;
+      emptyPollCount = 0;
+      lastEmptyCheckAt = 0;
+      if (stockSeen) writeCoord({ lastStockAt: Date.now(), rsBanAt: 0 });
+    }
+
+    async function runRsBanCanary() {
+      if (canaryRunning || halted || navigating || !cfg.running) return;
+      canaryRunning = true;
+      const targets = CANARY_SHOP_IDS.filter((id) => id !== shopId).slice(0, 2);
+      addLog(`連續空倉已滿 ${Math.round(activeEmptyMs / 60000)} 分鐘，抽查常駐商店確認是否 RS Ban…`);
+      let validChecks = 0, emptyChecks = 0, stockFound = false;
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          if (i > 0) await sleep(1200);
+          const ac = new AbortController();
+          const t = setTimeout(() => ac.abort(), 10000);
+          try {
+            const r = await fetch(`/objects.phtml?type=shop&obj_type=${targets[i]}`, {
+              credentials: "include", cache: "no-store", signal: ac.signal,
+            });
+            const h = await r.text();
+            if (r.ok) {
+              const d = new DOMParser().parseFromString(h, "text/html");
+              const isShop = !!(d.querySelector('form[name="items_for_sale"]') || d.querySelector(".soldOutMessage"));
+              if (isShop) {
+                validChecks++;
+                const cnt = parseShop(d).length;
+                if (cnt > 0) { stockFound = true; break; }
+                emptyChecks++;
+              }
+            }
+          } catch {} finally {
+            clearTimeout(t);
+          }
+        }
+      } finally {
+        canaryRunning = false;
+      }
+
+      if (stockFound) {
+        resetEmptyStreak(true);
+        addLog("抽查常駐商店仍有貨，排除 RS Ban，繼續等待本店補貨");
+        return;
+      }
+      if (validChecks >= 2 && emptyChecks >= 2) {
+        writeCoord({ rsBanAt: Date.now() });
+        try { bc?.postMessage({ type: "rsban", tabId: TAB_ID, at: Date.now() }); } catch {}
+        haltWatch(
+          "疑似觸發 RS Ban（抽查常駐商店皆空倉），已自動停止",
+          "停止：連續空倉 45 分鐘且抽查其他常駐商店皆售罄，疑似 RS Ban",
+          true
+        );
+      } else {
+        activeEmptyMs = Math.max(0, activeEmptyMs - 10 * 60000);
+      }
+    }
+
+    function trackEmptyPoll() {
+      const now = Date.now();
+      const globalLastStock = readCoord().lastStockAt || 0;
+      if (globalLastStock && now - globalLastStock < RS_BAN_EMPTY_MS) {
+        activeEmptyMs = 0;
+        emptyPollCount = 0;
+        lastEmptyCheckAt = now;
+        return;
+      }
+      if (lastEmptyCheckAt && now - lastEmptyCheckAt < 45000) {
+        activeEmptyMs += (now - lastEmptyCheckAt);
+      }
+      lastEmptyCheckAt = now;
+      emptyPollCount++;
+      if (activeEmptyMs >= RS_BAN_EMPTY_MS && emptyPollCount >= RS_BAN_MIN_POLLS && !canaryRunning && !navigating) {
+        runRsBanCanary();
+      }
+    }
+
+    // ---------- 主迴圈（含跨分頁協調 + 10 秒逾時保護 + 指數退避） ----------
+    let prev = null, polling = false, failStreak = 0, backoffMs = 0, deferMs = 0;
     const myUser = () => (document.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
     const userOf = (d) => (d.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
     let curUser = myUser();
-    function haltWatch(msg, logMsg) {
+    function haltWatch(msg, logMsg, noAutoProbe = false) {
       const first = !halted;
       halted = true;
       cancelSchedule();
+      clearTimeout(haltTimer);
       box.classList.add("halted");
-      setSt("⛔ " + msg + "（按「繼續盯貨」，或等 60 秒自動重試）", "#c00");
+      setSt(
+        noAutoProbe
+          ? "⛔ " + msg + "（確認解封後請按「繼續盯貨」）"
+          : "⛔ " + msg + "（按「繼續盯貨」，或等 60 秒自動重試）",
+        "#c00"
+      );
       refreshButtons();
       if (first) {
         addLog(logMsg);
-        alertTone(false); flashTitle("盯貨停止"); desktopNotify("盯貨停止：" + msg);
+        alertTone(false);
+        flashTitle(noAutoProbe ? "疑似 RS Ban" : "盯貨停止");
+        desktopNotify(msg, noAutoProbe ? "Neopets 疑似 RS Ban" : "Neopets 盯貨停止");
       }
-      clearTimeout(haltTimer);
+      if (noAutoProbe) return;
       const probe = async () => {
         if (!halted) return;
         await poll(true);
@@ -1318,7 +1540,10 @@
     function resumeWatch(why) {
       if (!halted) return;
       halted = false; clearTimeout(haltTimer);
-      failStreak = 0; backoffMs = 0; resetRest();
+      prev = null;
+      resetEmptyStreak(false);
+      writeCoord({ rsBanAt: 0 });
+      failStreak = 0; backoffMs = 0; deferMs = 0; resetRest();
       box.classList.remove("halted");
       addLog("恢復盯貨：" + why);
       refreshButtons(); updateWatchStatus(); schedule(0);
@@ -1328,16 +1553,31 @@
     async function poll(force) {
       if (polling || navigating || !cfg.running || (halted && !force)) return;
       polling = true;
+      let slotClaimed = false;
       const ac = new AbortController();
       const abortTimer = setTimeout(() => ac.abort(), 10000);
       try {
+        if (!force) {
+          const slot = await claimPollSlot();
+          if (!slot.ok) {
+            deferMs = slot.waitMs;
+            if (slot.reason === "cooldown") {
+              setSt(`其他分頁限流冷卻中，${Math.ceil(deferMs / 1000)} 秒後檢查`, "#e67e22");
+            }
+            return;
+          }
+        }
+        slotClaimed = true;
         const res = await fetch(location.href, { credentials: "include", cache: "no-store", signal: ac.signal });
         const html = await res.text();
         try { sessionStorage.setItem(ALIVE_KEY, String(Date.now())); } catch {}
 
         if (res.ok && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
+          releasePollSlot(0);
+          slotClaimed = false;
           failStreak = 0;
           if (halted) resumeWatch("商店頁已恢復正常");
+          trackEmptyPoll();
           $(".last").textContent = "上次檢查 " + new Date().toLocaleTimeString("en-GB");
           updateWatchStatus();
           return;
@@ -1348,26 +1588,38 @@
 
         if (!res.ok || !isShopPage) {
           if (res.url.includes("login") || (res.ok && html.includes("login.phtml") && !isShopPage)) {
+            releasePollSlot(60000);
+            slotClaimed = false;
             haltWatch("帳號似乎已登出，請重新登入", "停止：偵測到登入頁，請重新登入 Neopets");
             return;
           }
           failStreak++;
           if (failStreak <= BACKOFF_STEPS.length) {
             backoffMs = BACKOFF_STEPS[failStreak - 1];
+            releasePollSlot(backoffMs);
+            slotClaimed = false;
             const sec = backoffMs / 1000;
             setSt(`異常（HTTP ${res.status}），${sec} 秒後重試（${failStreak}/${BACKOFF_STEPS.length}）`, "#e67e22");
             addLog(`非商店頁或限流（HTTP ${res.status}），退避 ${sec} 秒`);
             return;
           }
+          releasePollSlot(60000);
+          slotClaimed = false;
           haltWatch("連續異常（限流或驗證？）HTTP " + res.status, "停止：連續 3 次退避仍失敗，請手動打開商店頁檢查");
           return;
         }
 
+        releasePollSlot(0);
+        slotClaimed = false;
         failStreak = 0;
+
+        if (items.length > 0) resetEmptyStreak(true);
+        else trackEmptyPoll();
+
         const u = userOf(doc);
         if (u && curUser && u !== curUser) {
           addLog(`偵測到帳號切換：${curUser} → ${u}，重新開始盯貨`);
-          curUser = u; prev = null; lastRestockAt = 0; resetRest();
+          curUser = u; prev = null; lastRestockAt = 0; resetEmptyStreak(false); resetRest();
           alertTone(false); flashTitle("帳號已切換");
         } else if (u && !curUser) curUser = u;
         if (halted) resumeWatch("商店頁已恢復正常");
@@ -1402,6 +1654,7 @@
         const isTimeout = e && e.name === "AbortError";
         failStreak++;
         backoffMs = BACKOFF_STEPS[Math.min(failStreak, BACKOFF_STEPS.length) - 1];
+        if (slotClaimed) releasePollSlot(backoffMs);
         const sec = backoffMs / 1000;
         setSt(isTimeout ? `連線逾時，${sec} 秒後重試` : `抓取失敗，${sec} 秒後重試`, "#e67e22");
         addLog((isTimeout ? "錯誤：請求超過 10 秒逾時，已自動中斷" : "錯誤：" + (e && e.message)) + `，退避 ${sec} 秒`);
@@ -1411,18 +1664,20 @@
       }
     }
 
+    const randBetween = (minVal, maxVal) => minVal + Math.random() * (maxVal - minVal);
+
     function nextIntervalMs() {
       const now = Date.now();
       if (cfg.smartPace) {
         if (lastRestockAt && now - lastRestockAt < 120000) {
           const slowMin = Math.max(cfg.minSec, 6);
           const slowMax = Math.max(cfg.maxSec, slowMin + 2, 8);
-          const wait = (slowMin + Math.random() * (slowMax - slowMin)) * 1000;
+          const wait = randBetween(slowMin, slowMax) * 1000;
           const remain = 120000 - (now - lastRestockAt);
           return Math.min(wait, Math.max(2000, remain + 200));
         }
       }
-      return (cfg.minSec + Math.random() * (cfg.maxSec - cfg.minSec)) * 1000;
+      return Math.round(randBetween(cfg.minSec, cfg.maxSec) * 1000);
     }
 
     // ---------- 背景計時器（修正 Worker 防疊加 + 支援取消 + 看門狗） ----------
@@ -1431,7 +1686,7 @@
       clearTimeout(timeoutId);
       if (worker) worker.postMessage(null);
     }
-    let expectedAt = 0; // 下一次計時器應該觸發的時間，給看門狗檢查
+    let expectedAt = 0;
     function schedule(ms) {
       cancelSchedule();
       expectedAt = 0;
@@ -1446,15 +1701,15 @@
       const r = restLeft();
       if (r > 0) {
         if (!navigating && cfg.running) setSt(`休息中，約 ${Math.ceil(r / 60000)} 分鐘後恢復盯貨`, "#888");
-        schedule(Math.min(r, 60000)); // 每分鐘更新一次剩餘時間
+        schedule(Math.min(r, 60000));
         return;
       }
       await poll();
-      const w = backoffMs || null;
+      const w = backoffMs || deferMs || null;
       backoffMs = 0;
+      deferMs = 0;
       schedule(w);
     }
-    // 背景計時器失效時改用一般計時器（不讓監視器默默停住）
     function dropWorker(why) {
       if (!worker) return;
       try { worker.terminate(); } catch {}
@@ -1471,7 +1726,6 @@
       worker.onmessage = () => { if (!revoked) { revoked = true; URL.revokeObjectURL(url); } tick(); };
       worker.onerror = () => dropWorker("載入失敗");
     } catch { worker = null; }
-    // 看門狗：該觸發卻超過 20 秒沒動靜，就換一般計時器重來
     setInterval(() => {
       if (expectedAt && !polling && Date.now() - expectedAt > 20000) {
         if (worker) dropWorker("沒有回應");
