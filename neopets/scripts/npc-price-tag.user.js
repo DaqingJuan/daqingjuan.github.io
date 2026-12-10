@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.1.1
+// @version      6.2.0
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -23,6 +23,11 @@
 // @downloadURL  https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
+//
+// v6.2.0：
+//   - 「帳號登出」「連續異常」造成的停止不再寫進設定：重新整理頁面會自動恢復盯貨；停止期間每 60 秒自動探測，商店頁恢復正常就自動接著盯。
+//   - 停止時面板變紅、響提示音、標題閃「盯貨停止」、跳桌面通知（以前只有一行小字）。
+//   - 偵測到帳號切換（頁首帳號名稱變了）就重新開始盯貨，不沿用舊帳號的庫存比對。
 //
 // v6.1.1：修正 Jhudora 任務頁看不到 Search Helper 圖示列（腳本把物品圖片包進 span，害它找不到圖片）；改成不動圖片，Search Helper 沒裝時才補自己的快捷連結。
 //
@@ -857,6 +862,7 @@
     cfg.minSec = Math.max(2, +cfg.minSec || 4);
     cfg.maxSec = Math.max(cfg.minSec, +cfg.maxSec || 8);
     const saveCfg = () => jset(KEY_CFG, cfg);
+    let halted = false, haltTimer = null; // 自動停止旗標（見下方 haltWatch）
     getAutoGrab = () => !!cfg.autoOpen;
 
     const ALIVE_KEY = "srw-alive-" + shopId;
@@ -945,6 +951,8 @@
     #srw button.stopgrab.stopped{background:#c0392b;color:#fff;border-color:#c0392b}
     #srw input[type=number]{width:44px}
     #srw .st{font-weight:700}
+    #srw.halted{background:#ffe3e0;border-color:#e00;box-shadow:0 0 0 3px #e0000055,0 2px 10px #0004}
+    #srw.halted .st{color:#c00}
     #srw .hit{background:#fde3e0;border:1px solid #c0392b;border-radius:4px;padding:4px 6px;margin:4px 0;font-weight:700}
     #srw .log{max-height:110px;overflow:auto;border-top:1px dashed #bbb;margin-top:4px;padding-top:3px;color:#555}
     #srw.min .b{display:none}
@@ -994,7 +1002,7 @@
       $(".log").innerHTML = logLines.map((x) => `<div>${x.replace(/</g, "&lt;")}</div>`).join("");
     }
     function refreshButtons() {
-      $(".tgl").textContent = navigating ? "繼續盯貨" : (cfg.running ? "暫停盯貨" : "繼續盯貨");
+      $(".tgl").textContent = navigating ? "繼續盯貨" : (cfg.running && !halted ? "暫停盯貨" : "繼續盯貨");
       const sg = $(".stopgrab");
       sg.textContent = cfg.autoOpen ? "停止搶貨" : "⛔ 已停止搶貨";
       sg.classList.toggle("stopped", !cfg.autoOpen);
@@ -1022,6 +1030,7 @@
     setInterval(refreshButtons, 3000);
     $(".tgl").onclick = () => {
       if (navigating) { navigating = false; refreshButtons(); updateWatchStatus(); schedule(0); return; }
+      if (halted) { resumeWatch("手動繼續"); return; }
       cfg.running = !cfg.running; saveCfg(); refreshButtons();
       if (cfg.running) { resetRest(); schedule(0); }
       else { cancelSchedule(); setSt("已暫停盯貨", "#888"); }
@@ -1274,7 +1283,7 @@
     }
 
     function updateWatchStatus() {
-      if (navigating || !cfg.running) return;
+      if (navigating || !cfg.running || halted) return;
       const now = Date.now();
       const suffix = cfg.autoOpen ? "" : " (已停止搶貨)";
       if (cfg.smartPace && lastRestockAt && now - lastRestockAt < 120000) setSt("補貨後微降速 (6~8秒)" + suffix, "#2980b9");
@@ -1283,10 +1292,41 @@
 
     // ---------- 主迴圈（含 10 秒逾時保護 + 指數退避） ----------
     let prev = null, polling = false, failStreak = 0, backoffMs = 0;
+    // 自動停止（登入頁／連續異常）用旗標，不寫進設定：重新整理後會自動恢復盯貨；每 60 秒自動探測，恢復正常就接著盯
+    const myUser = () => (document.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
+    const userOf = (d) => (d.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
+    let curUser = myUser();
+    function haltWatch(msg, logMsg) {
+      const first = !halted;
+      halted = true;
+      cancelSchedule();
+      box.classList.add("halted");
+      setSt("⛔ " + msg + "（按「繼續盯貨」，或等 60 秒自動重試）", "#c00");
+      refreshButtons();
+      if (first) {
+        addLog(logMsg);
+        alertTone(false); flashTitle("盯貨停止"); desktopNotify("盯貨停止：" + msg);
+      }
+      clearTimeout(haltTimer);
+      const probe = async () => {
+        if (!halted) return;
+        await poll(true);
+        if (halted) haltTimer = setTimeout(probe, 60000);
+      };
+      haltTimer = setTimeout(probe, 60000);
+    }
+    function resumeWatch(why) {
+      if (!halted) return;
+      halted = false; clearTimeout(haltTimer);
+      failStreak = 0; backoffMs = 0; resetRest();
+      box.classList.remove("halted");
+      addLog("恢復盯貨：" + why);
+      refreshButtons(); updateWatchStatus(); schedule(0);
+    }
     const BACKOFF_STEPS = [15000, 30000, 60000];
 
-    async function poll() {
-      if (polling || navigating || !cfg.running) return;
+    async function poll(force) {
+      if (polling || navigating || !cfg.running || (halted && !force)) return;
       polling = true;
       const ac = new AbortController();
       const abortTimer = setTimeout(() => ac.abort(), 10000);
@@ -1297,6 +1337,7 @@
 
         if (res.ok && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
           failStreak = 0;
+          if (halted) resumeWatch("商店頁已恢復正常");
           $(".last").textContent = "上次檢查 " + new Date().toLocaleTimeString("en-GB");
           updateWatchStatus();
           return;
@@ -1307,10 +1348,7 @@
 
         if (!res.ok || !isShopPage) {
           if (res.url.includes("login") || (res.ok && html.includes("login.phtml") && !isShopPage)) {
-            cfg.running = false; saveCfg(); refreshButtons(); cancelSchedule();
-            setSt("已停止：帳號似乎已登出，請重新登入", "#c0392b");
-            addLog("停止：偵測到登入頁，請重新登入 Neopets");
-            alertTone(false);
+            haltWatch("帳號似乎已登出，請重新登入", "停止：偵測到登入頁，請重新登入 Neopets");
             return;
           }
           failStreak++;
@@ -1321,14 +1359,18 @@
             addLog(`非商店頁或限流（HTTP ${res.status}），退避 ${sec} 秒`);
             return;
           }
-          cfg.running = false; saveCfg(); refreshButtons(); cancelSchedule();
-          setSt("已停止：連續異常（限流或驗證？）HTTP " + res.status, "#c0392b");
-          addLog("停止：連續 3 次退避仍失敗，請手動重新整理檢查");
-          alertTone(false);
+          haltWatch("連續異常（限流或驗證？）HTTP " + res.status, "停止：連續 3 次退避仍失敗，請手動打開商店頁檢查");
           return;
         }
 
         failStreak = 0;
+        const u = userOf(doc);
+        if (u && curUser && u !== curUser) {
+          addLog(`偵測到帳號切換：${curUser} → ${u}，重新開始盯貨`);
+          curUser = u; prev = null; lastRestockAt = 0; resetRest();
+          alertTone(false); flashTitle("帳號已切換");
+        } else if (u && !curUser) curUser = u;
+        if (halted) resumeWatch("商店頁已恢復正常");
         const cur = new Map(items.map((i) => [norm(i.name), i]));
         if (prev === null) {
           const have = items.filter((i) => wlSet.has(norm(i.name)) && i.stock > 0);
@@ -1393,7 +1435,7 @@
     function schedule(ms) {
       cancelSchedule();
       expectedAt = 0;
-      if (!cfg.running || navigating) return;
+      if (!cfg.running || navigating || halted) return;
       const wait = ms != null ? ms : nextIntervalMs();
       expectedAt = Date.now() + wait;
       if (worker) { worker.postMessage(wait); return; }
