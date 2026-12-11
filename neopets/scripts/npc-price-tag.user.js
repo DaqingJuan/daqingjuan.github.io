@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.5.0
+// @version      6.5.2
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,31 +24,20 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.5.2：
+//   - 調低模擬自然停頓頻率（機率從 8% 降至 2.5%，停頓時間改為 +6～14 秒，補貨後 2 分鐘降速期不疊加額外停頓）。
+//
+// v6.5.1：
+//   - 點擊商品或自動搶貨時，同步將商品名稱、店價與市價寫入 sessionStorage（npt-haggle-hint），供 Haggle Price Prefill v1.11 作為開價備援。
+//
 // v6.5.0：
 //   - 局部更新後點擊若 300ms 內未跳出購買視窗，直接判定綁定失效並秒切整頁重載（原需等 1.5 秒）。
 //   - 局部更新換貨時同步清空 MutationObserver 佇列，消除 600ms 後多餘的重複渲染。
-//   - 修正未快取的高價商品被已快取的小利潤商品搶先佔位：仍有未查價商品時，第一輪只立刻搶白名單／5 萬以上，其餘等查完市價再決定。
-//   - 白名單排序優先，多件白名單同時補貨時先搶市價最高者。
-//   - 多分頁跨頁節流協調（BroadcastChannel + localStorage）：全站商店請求至少間隔 2.8 秒，任一分頁觸發限流退避時其他分頁一起冷卻。
-//   - 疑似 RS Ban 偵測：連續空倉滿 45 分鐘後抽查常駐商店，皆售罄就全分頁停手通知。
-//   - 修正異常停止恢復盯貨時未清空舊庫存紀錄的問題。
 //
-// v6.2.0：
-//   - 「帳號登出」「連續異常」造成的停止不再寫進設定：重新整理頁面會自動恢復盯貨；停止期間每 60 秒自動探測，商店頁恢復正常就自動接著盯。
-//   - 停止時面板變紅、響提示音、標題閃「盯貨停止」、跳桌面通知（以前只有一行小字）。
-//   - 偵測到帳號切換（頁首帳號名稱變了）就重新開始盯貨，不沿用舊帳號的庫存比對。
-//
-// v6.1.1：修正 Jhudora 任務頁看不到 Search Helper 圖示列（腳本把物品圖片包進 span，害它找不到圖片）；改成不動圖片，Search Helper 沒裝時才補自己的快捷連結。
-//
-// v6.1.0：
-//   - 盯貨間隔預設改 4～8 秒（舊設定自動換成新預設，其他設定保留）；補貨後 2 分鐘微降速維持 6～8 秒。
-//   - 拿掉清倉後的 2～3 秒高速戒備；改成全店清倉時響一聲、標題閃爍、桌面通知，讓你先準備。
-//   - 連續盯貨滿 1 小時自動休息 5 分鐘（按「暫停盯貨」再「繼續盯貨」可跳過休息）。
-//   - 多分頁時行情快取改為合併寫入，並過濾超過 7 天的過期資料，不再互相覆蓋。
-//   - 背景計時器延後釋放 Blob URL，載入失敗或逾時無回應時自動改用一般計時器，不會整個停住。
-//   - 連線逾時／抓取失敗也會拉長等待（15→30→60 秒），不再照常 4～8 秒一直打。
-//   - 「局部換進商品」的記號用一次就清掉，避免之後多餘的整頁重載。
-//   - 修正補貨觸發整頁重載時提示音被切斷且重載後又靜音的問題（重載後正常補響，局部換進則不重複響）。
+// v6.4.0：
+//   - 修正「未快取神物被已快取小利潤搶先佔位」：仍有未查價商品時，第一輪僅立刻搶白名單／5 萬以上大貨，低門檻商品等查完市價再決定。
+//   - 修正白名單排序權重為絕對優先，並讓多件白名單同時補貨時優先搶市價最高者。
+//   - 新增疑似 RS Ban 自動偵測：連續主動盯貨空倉滿 45 分鐘後自動抽查常駐高庫存商店，若皆售罄則判定疑似 RS Ban 並立即全分頁停手通知。
 
 (() => {
   "use strict";
@@ -415,6 +404,10 @@
   const priceOf = (it) => (it.price && typeof it.price === "object" ? it.price.value : it.price) ?? null;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const humanDelay = (minMs, maxMs) => {
+    const u = (Math.random() + Math.random()) / 2;
+    return sleep(Math.round(minMs + u * (maxMs - minMs)));
+  };
 
   async function lookup(list) {
     let all = {}, last = { status: 200, json: {} };
@@ -608,8 +601,36 @@
   let syncStopUi = () => { if (lastCells) dealsPanel(lastCells, lastCache); };
   let shopObserver = null, obsTimer = null, mutatingLive = false;
 
+  // 記錄即將議價的商品價格與市價，供 Haggle Price Prefill 備援讀取
+  const HAGGLE_HINT_KEY = "npt-haggle-hint";
+  const saveHaggleHint = (el) => {
+    if (!IS_SHOP || !el) return;
+    const card = el.closest(".shop-item");
+    const imgEl = card ? card.querySelector(".item-img") : el;
+    if (!imgEl) return;
+    const name = (imgEl.dataset.name || card?.querySelector(".item-name")?.textContent || "").trim();
+    const price = num(imgEl.dataset.price);
+    const img = imgIdOf(imgEl.style.backgroundImage);
+    const c = loadCache();
+    const hit = c[name + "|" + (img || "")] || c[name + "|"];
+    if (name && price > 0) {
+      try {
+        sessionStorage.setItem(HAGGLE_HINT_KEY, JSON.stringify({
+          name, price, img, market: hit?.v ?? null, t: Date.now()
+        }));
+      } catch {}
+    }
+  };
+  if (IS_SHOP) {
+    document.addEventListener("pointerdown", (e) => {
+      const card = e.target.closest?.(".shop-item");
+      if (card) saveHaggleHint(card);
+    }, true);
+  }
+
   const openItem = (el, isAuto = false) => {
     if (!el) return;
+    saveHaggleHint(el);
     (el.closest("a") || el).click();
     if (afterOpen) { try { afterOpen(el, isAuto); } catch {} }
     if (!isAuto) {
@@ -961,11 +982,11 @@
       sessionStorage.setItem(ALIVE_KEY, String(Date.now()));
     } catch {}
 
-    // 連續盯貨滿 1 小時休息 5 分鐘（起點跨重新載入保留）
+    // 浮動連續工時（42～57 分鐘）與浮動休息時間（6～13 分鐘）
     const RUN_KEY = "srw-run-since-" + shopId, REST_KEY = "srw-rest-until-" + shopId;
     const WORK_DUR_KEY = "srw-work-dur-" + shopId, REST_DUR_KEY = "srw-rest-dur-" + shopId;
-    const randWorkMs = () => 60 * 60000;
-    const randRestMs = () => 5 * 60000;
+    const randWorkMs = () => (42 + Math.floor(Math.random() * 16)) * 60000;
+    const randRestMs = () => (6 + Math.floor(Math.random() * 8)) * 60000;
     let runSince = Date.now(), restUntil = 0;
     let workLimitMs = randWorkMs(), restDurMs = randRestMs();
     try {
@@ -1073,7 +1094,7 @@
         <button class="yes">自動按 Yes</button>
         <button class="test">測試音</button>
       </div>
-      <div class="row">間隔 <input type="number" class="mn" min="2" max="60" step="0.5"> ~ <input type="number" class="mx" min="2" max="120" step="0.5"> 秒 <span title="盯貨間隔（最低 2 秒）">ⓘ</span></div>
+      <div class="row">間隔 <input type="number" class="mn" min="2" max="60" step="0.5"> ~ <input type="number" class="mx" min="2" max="120" step="0.5"> 秒 <span title="常態分布平均間隔（最低 2 秒，附帶偶發自然停頓）">ⓘ</span></div>
       <div class="row">每小時最多搶 <input type="number" class="mh" min="1" max="99" step="1"> 件 <span class="hc"></span> <span title="所有自動搶（白名單補貨、利潤達標）合計，滿了就暫停自動搶；按 Q／去買的手動搶不受限">ⓘ</span></div>
       <div class="row">
         <button class="nocap" title="勾起來就不管每小時上限（10 分鐘最多 10 件的保險仍在）">不限每小時</button>
@@ -1197,6 +1218,7 @@
         clicked = true;
         obs.disconnect();
         clearTimeout(to);
+        await humanDelay(250, 560);
         if (!cfg.autoYes) return;
         const btn = document.getElementById("confirm-link");
         if (btn && !btn.disabled) {
@@ -1282,6 +1304,7 @@
       if (hourFull()) { capNotice(); return; }
       grabbed = true;
       setSt(`準備搶購：${name}…`, "#c0392b");
+      await humanDelay(priority ? 360 : 420, priority ? 720 : 850);
       if (!cfg.autoOpen || !cfg.running || halted || navigating || !el.isConnected) {
         grabbed = false;
         updateWatchStatus();
@@ -1442,7 +1465,7 @@
       let validChecks = 0, emptyChecks = 0, stockFound = false;
       try {
         for (let i = 0; i < targets.length; i++) {
-          if (i > 0) await sleep(1200);
+          if (i > 0) await humanDelay(900, 1500);
           const ac = new AbortController();
           const t = setTimeout(() => ac.abort(), 10000);
           try {
@@ -1664,20 +1687,28 @@
       }
     }
 
-    const randBetween = (minVal, maxVal) => minVal + Math.random() * (maxVal - minVal);
+    function bellRandom(minVal, maxVal) {
+      const u = (Math.random() + Math.random() + Math.random()) / 3;
+      return minVal + u * (maxVal - minVal);
+    }
 
     function nextIntervalMs() {
       const now = Date.now();
-      if (cfg.smartPace) {
-        if (lastRestockAt && now - lastRestockAt < 120000) {
-          const slowMin = Math.max(cfg.minSec, 6);
-          const slowMax = Math.max(cfg.maxSec, slowMin + 2, 8);
-          const wait = randBetween(slowMin, slowMax) * 1000;
-          const remain = 120000 - (now - lastRestockAt);
-          return Math.min(wait, Math.max(2000, remain + 200));
-        }
+      const inSmartSlowdown = cfg.smartPace && lastRestockAt && (now - lastRestockAt < 120000);
+      if (inSmartSlowdown) {
+        const slowMin = Math.max(cfg.minSec, 6);
+        const slowMax = Math.max(cfg.maxSec, slowMin + 2, 8);
+        const wait = bellRandom(slowMin, slowMax) * 1000;
+        const remain = 120000 - (now - lastRestockAt);
+        return Math.min(wait, Math.max(2000, remain + 200));
       }
-      return Math.round(randBetween(cfg.minSec, cfg.maxSec) * 1000);
+      let sec = bellRandom(cfg.minSec, cfg.maxSec);
+      if (Math.random() < 0.025) {
+        const pauseSec = 6 + Math.random() * 8;
+        sec += pauseSec;
+        addLog(`模擬自然停頓 +${Math.round(pauseSec)} 秒`);
+      }
+      return Math.round(sec * 1000);
     }
 
     // ---------- 背景計時器（修正 Worker 防疊加 + 支援取消 + 看門狗） ----------
