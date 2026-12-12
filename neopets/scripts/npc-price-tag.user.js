@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.5.2
+// @version      6.6.0
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -23,6 +23,12 @@
 // @downloadURL  https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
+//
+// v6.6.0：
+//   - 改為純利潤導向：搶貨排序只看利潤（市價－店價），白名單只決定「是否納入」，不再凌駕利潤。例：白名單 20 萬 vs 非白名單 100 萬，先搶 100 萬。未查到市價者排最後。
+//   - 還有未查價商品時不自動搶，等整批查完依利潤排序再決定（避免小利潤先佔位）。
+//   - 補貨時若 DOM 無法局部更新，改整頁重載後依利潤排序，不再直接搶白名單。
+//   - 刪除未使用的 findLiveItem；搶購加速（priority）僅保留給 5 萬以上大貨。
 //
 // v6.5.2：
 //   - 調低模擬自然停頓頻率（機率從 8% 降至 2.5%，停頓時間改為 +6～14 秒，補貨後 2 分鐘降速期不疊加額外停頓）。
@@ -714,7 +720,8 @@
       if ((wl || hot) && !alerted.has(c.key)) { alerted.add(c.key); beep = true; if (wl) beepWl = true; }
       if (seen.has(c.el)) continue;
       seen.add(c.el);
-      deals.push({ c, hit, gain, wl, hot, score: (wl ? 1e12 : 0) + (gain ?? 50000) });
+      // 純利潤排序：白名單只決定「是否納入」，不再凌駕利潤；未查到市價者排最後
+      deals.push({ c, hit, gain, wl, hot, score: gain ?? -1e15 });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
     suppressAlert = false;
@@ -723,7 +730,8 @@
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
     if (onDeals) {
-      const autoDeals = deferLowDeals ? deals.filter((d) => d.wl || d.hot) : deals;
+      // 還有未查價商品時先不自動搶，等整批查完再依利潤排序決定，避免小利潤先佔位
+      const autoDeals = deferLowDeals ? [] : deals;
       try { onDeals(autoDeals); } catch {}
     }
 
@@ -1209,8 +1217,6 @@
     setInterval(showSummary, 1000);
 
     // ---------- 命中處理 ----------
-    const findLiveItem = (name) => [...document.querySelectorAll(".shop-item .item-img")].find((i) => norm(i.dataset.name) === norm(name));
-
     function autoConfirm() {
       let clicked = false;
       const triggerClick = async () => {
@@ -1341,7 +1347,7 @@
       if (recentGrabs().length >= 10) { addLog("10 分鐘內已自動搶 10 件，達上限，不再自動搶"); grabbed = true; return; }
       if (needAlert) { alertTone(false); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); }
       $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${target.c.name.replace(/</g, "&lt;")}</div>`;
-      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"), !!(target.wl || target.hot));
+      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"), !!target.hot);
     };
 
     function hitAlert(hits, initial, fresh) {
@@ -1374,14 +1380,9 @@
         doAlert();
         return;
       }
-      const live = findLiveItem(sortedHits[0].name);
-      if (live) {
-        if (!recentlyGrabbed(sortedHits[0].name)) grab(live, sortedHits[0].name, "白名單補貨", true);
-        doAlert();
-      } else {
-        desktopNotify(msg);
-        reloadFor("wl", "補貨了，重新載入頁面…");
-      }
+      // DOM 未能更新時不直接搶白名單（會繞過利潤比較），改整頁重載後依利潤排序決定
+      doAlert();
+      reloadFor("wl", "補貨了，重新載入頁面以依利潤排序…");
     }
 
     function reloadFor(k, text) {
