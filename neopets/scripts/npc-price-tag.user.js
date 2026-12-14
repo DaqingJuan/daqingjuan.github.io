@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.7.0
+// @version      6.7.1
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,6 +24,9 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.7.1：
+//   - 白名單一律優先：排序先看是否白名單，同層再依利潤排；白名單商品不等查價，有貨就立刻搶。
+//   - 查價中只放行白名單：還有商品在查價時，只有白名單會先搶；其他商品等查價完成後依利潤排序，避免 5 萬的先被搶走、之後大貨搶不到。
 // v6.7.0：
 //   - 併入 v6.6.2 修正：購買視窗關閉但未成交（取消、售罄、沒跳窗）時重設 grabbed 旗標，未成交商品記入本輪「已試過」清單，同一波補貨後面的大貨仍可自動搶。
 //   - 高價名單（新）：利潤達 10 萬的商品自動收錄；白名單文字框可用「品名 | 市價」匯入。名單內商品 12 小時內不再查價，搶貨時用名單市價加即時店價算利潤；白名單模式也會納入名單內的高利潤商品。
@@ -859,18 +862,19 @@
       if ((wl || hot) && !alerted.has(c.key)) { alerted.add(c.key); beep = true; if (wl) beepWl = true; }
       if (seen.has(c.el)) continue;
       seen.add(c.el);
-      // 純利潤排序：白名單只決定「是否納入」，不再凌駕利潤；未查到市價者排最後
+      // 白名單一律優先，同層再依利潤排；未查到市價者排該層最後
       deals.push({ c, hit, gain, wl, hot, score: gain ?? -1e15 });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
     suppressAlert = false;
-    deals.sort((x, y) => y.score - x.score);
+    deals.sort((x, y) => (y.wl - x.wl) || (y.score - x.score));
     if (prefs.focusMode) deals.forEach((d, i) => { if (d.c.card) d.c.card.style.order = String(-1000 + i); });
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
     if (onDeals) {
       // 仍有未查價商品時，若已有 5 萬以上大貨或白名單，直接依利潤排序秒搶；僅剩低利潤時才等整批查完避免佔位
-      const autoDeals = deferLowDeals ? deals.filter((d) => d.wl || (d.gain != null && d.gain >= PROFIT_HOT)) : deals;
+      // 查價中（deferLowDeals）只放行白名單，其他商品等查價完成再依利潤排序
+      const autoDeals = deferLowDeals ? deals.filter((d) => d.wl) : deals;
       try { onDeals(autoDeals); } catch {}
     }
 
