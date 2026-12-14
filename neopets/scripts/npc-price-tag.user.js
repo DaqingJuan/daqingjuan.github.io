@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.6.0
+// @version      6.7.0
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -23,6 +23,15 @@
 // @downloadURL  https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
+//
+// v6.7.0：
+//   - 併入 v6.6.2 修正：購買視窗關閉但未成交（取消、售罄、沒跳窗）時重設 grabbed 旗標，未成交商品記入本輪「已試過」清單，同一波補貨後面的大貨仍可自動搶。
+//   - 高價名單（新）：利潤達 10 萬的商品自動收錄；白名單文字框可用「品名 | 市價」匯入。名單內商品 12 小時內不再查價，搶貨時用名單市價加即時店價算利潤；白名單模式也會納入名單內的高利潤商品。
+//   - 背景計時改用 Worker（不受分頁節流）：購買視窗偵測與自然延遲不再依賴主執行緒計時器。
+//
+// v6.6.1：
+//   - 利潤優先＋極速分流：仍有未查價商品時，若已快取商品中有 5 萬以上大貨或白名單，直接依利潤排序秒搶，不再等整批查完；僅剩低利潤時才等查價避免佔位。
+//   - 調快搶貨與自動確認的 humanDelay（點擊商品前 130~270ms / 220~420ms，按 Yes 前 110~240ms），並讓白名單與 5 萬以上大貨共用快速通道。
 //
 // v6.6.0：
 //   - 改為純利潤導向：搶貨排序只看利潤（市價－店價），白名單只決定「是否納入」，不再凌駕利潤。例：白名單 20 萬 vs 非白名單 100 萬，先搶 100 萬。未查到市價者排最後。
@@ -57,6 +66,9 @@
   const CACHE_KEY = "npt-cache-v1";
   const PREF_KEY = "npt-prefs-v3";
   const WL_KEY = "npt-whitelist-v4";
+  const HOT_KEY = "npt-hot-v1";
+  const HOT_MIN_GAIN = 100000;          // 高價名單門檻：市價 − 店價 ≥ 10 萬
+  const HOT_TTL = 12 * 60 * 60 * 1000;  // 名單內市價 12 小時內不重查
   const IS_SHOP = /\/objects\.phtml/.test(location.pathname);
 
   // ---------- 記憶體常駐快取 + 防抖寫入 ----------
@@ -107,6 +119,57 @@
     wlSet = new Set(whitelist.map(norm).filter(Boolean));
     try { GM_setValue(WL_KEY, JSON.stringify(whitelist)); } catch {}
   };
+
+  // ---------- 高價名單：利潤達門檻自動收錄，或用「品名 | 市價」匯入；名單內商品不必查價 ----------
+  const hotStore = (() => {
+    try { return JSON.parse(GM_getValue(HOT_KEY, "{}")) || {}; } catch { return {}; }
+  })();
+  let hotSaveTimer = null;
+  const pruneHot = () => {
+    const now = Date.now();
+    for (const k in hotStore) if (!hotStore[k] || now - hotStore[k].t > STALE_MAX_MS) delete hotStore[k];
+  };
+  pruneHot();
+  const hotEntry = (name) => {
+    const e = hotStore[norm(name)];
+    return e && !e.del && Date.now() - e.t <= STALE_MAX_MS ? e : null;
+  };
+  const saveHot = () => {
+    clearTimeout(hotSaveTimer);
+    hotSaveTimer = setTimeout(() => {
+      // 多分頁合併：磁碟上較新的紀錄優先，避免互相覆蓋
+      try {
+        const disk = JSON.parse(GM_getValue(HOT_KEY, "{}")) || {};
+        for (const k in disk) if (disk[k] && (!hotStore[k] || disk[k].t > hotStore[k].t)) hotStore[k] = disk[k];
+      } catch {}
+      pruneHot();
+      try { GM_setValue(HOT_KEY, JSON.stringify(hotStore)); } catch {}
+    }, 1000);
+  };
+  // 依查到的市價更新名單；名單沒有且利潤達門檻時自動收錄
+  function learnHot(name, v, t, gain) {
+    if (!IS_SHOP || v == null || !name) return;
+    const k = norm(name);
+    const e = hotStore[k];
+    if (e && !e.del) {
+      if (t > e.t) { e.v = v; e.t = t; saveHot(); }
+    } else if (gain != null && gain >= HOT_MIN_GAIN) {
+      hotStore[k] = { name, v, t };
+      saveHot();
+    }
+  }
+  // 解析白名單文字框：「品名 | 市價」進高價名單，其餘一行一個白名單品名
+  function parseWlText(text) {
+    const wl = [], hot = [];
+    for (const raw of String(text || "").split("\n")) {
+      const line = raw.trim();
+      if (!line) continue;
+      const m = line.match(/^(.+?)\s*[|｜]\s*([\d,]+)\s*$/);
+      if (m) hot.push({ name: m[1].trim(), v: +m[2].replace(/,/g, "") });
+      else wl.push(line);
+    }
+    return { wl, hot };
+  }
 
   const PENDING_KEY = "npt-pending-hit";
   let suppressAlert = false, pendingKind = null;
@@ -409,7 +472,60 @@
   const itemsOf = (json) => (!json ? [] : Array.isArray(json) ? json : Object.values(json)).filter((x) => x && typeof x === "object" && x.name);
   const priceOf = (it) => (it.price && typeof it.price === "object" ? it.price.value : it.price) ?? null;
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // ---------- 背景計時（Worker；不受背景分頁的計時器節流，失敗時退回一般計時器） ----------
+  const bgTimer = (() => {
+    const cbs = new Map();
+    let seq = 0, w = null, tried = false;
+    const onFail = () => {
+      try { w && w.terminate(); } catch {}
+      w = null;
+      for (const [id, cb] of cbs) {
+        if (cb.once) { cbs.delete(id); cb.fn(); }
+        else if (!cb.h) cb.h = setInterval(cb.fn, cb.ms);
+      }
+    };
+    const ensure = () => {
+      if (tried) return w;
+      tried = true;
+      try {
+        const src = "const iv={};onmessage=e=>{const d=e.data;if(d.k==='s')setTimeout(()=>postMessage(d.id),d.ms);else if(d.k==='i')iv[d.id]=setInterval(()=>postMessage(d.id),d.ms);else if(d.k==='c'){clearInterval(iv[d.id]);delete iv[d.id];}};";
+        const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+        w = new Worker(url);
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        w.onmessage = (e) => {
+          const cb = cbs.get(e.data);
+          if (!cb) return;
+          if (cb.once) cbs.delete(e.data);
+          cb.fn();
+        };
+        w.onerror = onFail;
+      } catch { w = null; }
+      return w;
+    };
+    return {
+      sleep(ms) {
+        return new Promise((res) => {
+          if (!ensure()) return setTimeout(res, ms);
+          const id = ++seq;
+          cbs.set(id, { once: true, fn: res });
+          w.postMessage({ k: "s", id, ms });
+        });
+      },
+      every(ms, fn) {
+        if (!ensure()) { const h = setInterval(fn, ms); return () => clearInterval(h); }
+        const id = ++seq;
+        cbs.set(id, { once: false, fn, ms, h: null });
+        w.postMessage({ k: "i", id, ms });
+        return () => {
+          const cb = cbs.get(id);
+          if (cb && cb.h) clearInterval(cb.h);
+          cbs.delete(id);
+          if (w) w.postMessage({ k: "c", id });
+        };
+      },
+    };
+  })();
+  const sleep = (ms) => bgTimer.sleep(ms);
   const humanDelay = (minMs, maxMs) => {
     const u = (Math.random() + Math.random()) / 2;
     return sleep(Math.round(minMs + u * (maxMs - minMs)));
@@ -645,6 +761,7 @@
     }
   };
 
+  let shownHotKeys = new Set();
   function ensureDealsBox() {
     if (dealsBox && dealsBox.isConnected) return dealsBox;
     const box = document.createElement("div");
@@ -662,7 +779,7 @@
       `<label><input type="checkbox" data-pref="hideHts">不列難賣</label>` +
       `<label><input type="checkbox" data-pref="soundAlert">提示音</label>` +
       `<button type="button" class="wlbtn"></button></div>` +
-      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名，例如\nSnowbunny Stamp"></textarea><button type="button">儲存白名單</button></div>` +
+      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 250000"></textarea><button type="button">儲存白名單</button></div>` +
       `<div class="hk" hidden>⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` +
       `<div class="rows-wrap"></div>` +
       `<div class="disc"></div>`;
@@ -679,10 +796,29 @@
     box.querySelector(".wlbtn").onclick = () => {
       wlOpen = !wlOpen;
       wlBox.hidden = !wlOpen;
-      if (wlOpen) wlBox.querySelector("textarea").value = whitelist.join("\n");
+      if (wlOpen) {
+        // 文字框列出白名單，加上名單內的高價商品（「品名 | 市價」）
+        const hotList = Object.values(hotStore).filter((e) => !e.del);
+        shownHotKeys = new Set(hotList.map((e) => norm(e.name)));
+        wlBox.querySelector("textarea").value = [...whitelist, ...hotList.map((e) => `${e.name} | ${e.v}`)].join("\n");
+      }
     };
     wlBox.querySelector("button").onclick = () => {
-      saveWl(wlBox.querySelector("textarea").value.split("\n"));
+      const { wl, hot } = parseWlText(wlBox.querySelector("textarea").value);
+      saveWl(wl);
+      // 文字框裡被刪掉的高價商品才移除；打開文字框後新自動收錄的不會被誤刪
+      const keep = new Set(hot.map((x) => norm(x.name)));
+      // 刪除用墓碑紀錄（del），多分頁合併時才不會被舊資料又寫回來
+      for (const k of shownHotKeys) if (!keep.has(k) && hotStore[k] && !hotStore[k].del) hotStore[k] = { name: hotStore[k].name, v: hotStore[k].v, t: Date.now(), del: true };
+      const now = Date.now();
+      for (const it of hot) {
+        const k = norm(it.name);
+        if (!k) continue;
+        const old = hotStore[k];
+        hotStore[k] = { name: it.name, v: it.v, t: old && !old.del && old.v === it.v ? old.t : now };
+      }
+      saveHot();
+      shownHotKeys = new Set();
       wlOpen = false;
       wlBox.hidden = true;
       if (lastCells) { paint(lastCells, lastCache); dealsPanel(lastCells, lastCache); }
@@ -707,8 +843,11 @@
       const hit = cache[c.key];
       const wl = isWl(c.name);
       const gain = hit && hit.v != null && c.shopPrice ? hit.v - c.shopPrice : null;
+      if (hit) learnHot(c.name, hit.v, hit.t, gain);
       const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
-      const ok = wl || (thr != null && gain != null && gain >= thr && !(prefs.hideHts && hit.s === "hts"));
+      // 高價名單：利潤達 10 萬且在名單內的商品，每種模式都納入（白名單模式也是）
+      const hotPick = !wl && gain != null && gain >= HOT_MIN_GAIN && !!hotEntry(c.name);
+      const ok = wl || hotPick || (thr != null && gain != null && gain >= thr && !(prefs.hideHts && hit.s === "hts"));
       if (!ok) {
         if (prefs.focusMode && hit) c.card?.classList.add("npt-dim");
         continue;
@@ -730,8 +869,8 @@
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
     if (onDeals) {
-      // 還有未查價商品時先不自動搶，等整批查完再依利潤排序決定，避免小利潤先佔位
-      const autoDeals = deferLowDeals ? [] : deals;
+      // 仍有未查價商品時，若已有 5 萬以上大貨或白名單，直接依利潤排序秒搶；僅剩低利潤時才等整批查完避免佔位
+      const autoDeals = deferLowDeals ? deals.filter((d) => d.wl || (d.gain != null && d.gain >= PROFIT_HOT)) : deals;
       try { onDeals(autoDeals); } catch {}
     }
 
@@ -746,7 +885,7 @@
     box.querySelector(".stop-notice").hidden = autoOn;
     box.querySelectorAll("input[name=npt-mode]").forEach((r) => { r.checked = prefs.mode === r.value; });
     box.querySelectorAll("input[data-pref]").forEach((inp) => { inp.checked = !!prefs[inp.dataset.pref]; });
-    box.querySelector(".wlbtn").textContent = `白名單 ${whitelist.length}`;
+    box.querySelector(".wlbtn").textContent = `白名單 ${whitelist.length}｜高價 ${Object.values(hotStore).filter((e) => !e.del).length}`;
     box.querySelector(".wlbox").hidden = !wlOpen;
     box.querySelector(".hk").hidden = !(deals.length && HOTKEY);
 
@@ -816,10 +955,18 @@
     const now = Date.now();
     for (const k in cache) if (!cache[k] || now - cache[k].t > STALE_MAX_MS) delete cache[k];
 
+    // 高價名單內的商品：沒有比名單更新的快取時，直接用名單市價
+    for (const c of cells) {
+      const he = hotEntry(c.name);
+      if (he && (!cache[c.key] || he.t > cache[c.key].t)) cache[c.key] = { v: he.v, r: null, s: null, sp: null, t: he.t };
+    }
+
     const need = [];
     const seen = new Set();
     for (const c of cells) {
       const h = cache[c.key];
+      const he = hotEntry(c.name);
+      if (he && now - he.t < HOT_TTL) continue; // 名單內且市價還新：不查價
       if ((!h || h.s === undefined || now - h.t > CACHE_MS) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
     }
 
@@ -1145,7 +1292,7 @@
       if (document.activeElement !== $(".mx")) $(".mx").value = cfg.maxSec;
       if (document.activeElement !== $(".mh")) $(".mh").value = hourCap();
       $(".hc").textContent = `（本小時已搶 ${hourGrabs().length}）`;
-      $(".wlinfo").textContent = `白名單 ${whitelist.length} 項（在左下角「搶貨清單」編輯）`;
+      $(".wlinfo").textContent = `白名單 ${whitelist.length} 項、高價名單 ${Object.values(hotStore).filter((e) => !e.del).length} 項（在左下角「搶貨清單」編輯）`;
     }
     setAutoGrab = (val) => {
       cfg.autoOpen = !!val;
@@ -1153,7 +1300,7 @@
       refreshButtons();
       updateWatchStatus();
       addLog(cfg.autoOpen ? "已恢復自動搶貨" : "已停止自動搶貨（僅提醒，按 Q 可手動搶）");
-      if (cfg.autoOpen && lastDeals.length) { grabbed = false; skipLogged = false; onDeals(lastDeals); }
+      if (cfg.autoOpen && lastDeals.length) { grabbed = false; skipLogged = false; failedGrab.clear(); onDeals(lastDeals); }
       syncStopUi();
     };
     refreshButtons();
@@ -1224,7 +1371,7 @@
         clicked = true;
         obs.disconnect();
         clearTimeout(to);
-        await humanDelay(250, 560);
+        await humanDelay(110, 240);
         if (!cfg.autoYes) return;
         const btn = document.getElementById("confirm-link");
         if (btn && !btn.disabled) {
@@ -1250,7 +1397,8 @@
       obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     }
 
-    let popupWatchIv = null;
+    let popupWatchStop = null;
+    const stopPopupWatch = () => { if (popupWatchStop) { popupWatchStop(); popupWatchStop = null; } };
     afterOpen = (_el, isAuto = false) => {
       timing.open = Date.now();
       if (Date.now() - (timing.detect || 0) > 60000) delete timing.detect;
@@ -1264,25 +1412,27 @@
       box.classList.add("min");
       if (cfg.autoYes) autoConfirm();
 
-      clearInterval(popupWatchIv);
+      stopPopupWatch();
       const t0 = Date.now();
       let popupEverVisible = false;
-      popupWatchIv = setInterval(() => {
+      popupWatchStop = bgTimer.every(100, () => {
         const pop = document.getElementById("confirmPurchasePopup");
         const visible = !!(pop && getComputedStyle(pop).display !== "none");
         if (visible) popupEverVisible = true;
         const elapsed = Date.now() - t0;
         if (isAuto && liveAtOpen && !popupEverVisible && elapsed >= 300) {
-          clearInterval(popupWatchIv);
-          popupWatchIv = null;
+          stopPopupWatch();
           addLog("局部更新後點擊未跳出視窗，改為整頁重載");
           reloadFor(lastPendingKind || "profit", "局部更新點擊無效，改為整頁重載…");
           return;
         }
         if (elapsed < 1500) return;
         if (!visible) {
-          clearInterval(popupWatchIv);
-          popupWatchIv = null;
+          stopPopupWatch();
+          // 購買視窗關了但沒離開頁面（取消、售罄、沒跳窗）：解除本輪搶貨旗標，並記下這件商品
+          grabbed = false;
+          if (isAuto && lastGrabName) failedGrab.add(norm(lastGrabName));
+          lastGrabName = null;
           if (navigating) {
             navigating = false;
             refreshButtons();
@@ -1291,7 +1441,7 @@
             schedule(0);
           }
         }
-      }, 100);
+      });
     };
 
     const LAST_GRAB = "npt-last-grab", GRABBED = "npt-grabbed";
@@ -1302,6 +1452,8 @@
       try { sessionStorage.setItem(GRABBED, JSON.stringify(m)); sessionStorage.setItem(LAST_GRAB, String(Date.now())); } catch {}
     };
     let grabbed = false, skipLogged = false;
+    let lastGrabName = null;
+    const failedGrab = new Set(); // 本輪補貨中已試過但視窗沒成交的商品（norm 名稱）
     const GRAB_TIMES = "npt-grab-times";
     const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
 
@@ -1310,7 +1462,7 @@
       if (hourFull()) { capNotice(); return; }
       grabbed = true;
       setSt(`準備搶購：${name}…`, "#c0392b");
-      await humanDelay(priority ? 360 : 420, priority ? 720 : 850);
+      await humanDelay(priority ? 130 : 220, priority ? 270 : 420);
       if (!cfg.autoOpen || !cfg.running || halted || navigating || !el.isConnected) {
         grabbed = false;
         updateWatchStatus();
@@ -1324,12 +1476,13 @@
         sessionStorage.setItem("npt-shop-url", location.href);
       } catch {}
       addLog(`自動搶：${name}（${why}）`);
+      lastGrabName = name;
       openItem(el, true);
     }
 
     onDeals = (deals) => {
       if (grabbed || navigating || !deals.length) return;
-      const avail = deals.filter((d) => !recentlyGrabbed(d.c.name));
+      const avail = deals.filter((d) => !recentlyGrabbed(d.c.name) && !failedGrab.has(norm(d.c.name)));
       if (!avail.length) {
         if (!skipLogged) { skipLogged = true; addLog("達標商品剛搶過，這次不重複搶（按 Q 可手動搶）"); }
         return;
@@ -1347,7 +1500,8 @@
       if (recentGrabs().length >= 10) { addLog("10 分鐘內已自動搶 10 件，達上限，不再自動搶"); grabbed = true; return; }
       if (needAlert) { alertTone(false); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); }
       $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${target.c.name.replace(/</g, "&lt;")}</div>`;
-      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"), !!target.hot);
+      const isPriority = !!(target.wl || target.hot || (target.gain != null && target.gain >= PROFIT_HOT));
+      grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"), isPriority);
     };
 
     function hitAlert(hits, initial, fresh) {
@@ -1374,7 +1528,7 @@
         return;
       }
       if (fresh) {
-        pendingKind = "wl"; lastPendingKind = "wl"; grabbed = false; skipLogged = false;
+        pendingKind = "wl"; lastPendingKind = "wl"; grabbed = false; skipLogged = false; failedGrab.clear();
         suppressAlert = true;
         run();
         doAlert();
@@ -1412,10 +1566,13 @@
       }
     }
 
-    function mayQualify(changed) {
+    function mayQualify(changed, hotOnly = false) {
       const cache = loadCache();
       const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
       return changed.some((it) => {
+        const he = hotEntry(it.name);
+        if (he && it.priceNum && he.v - it.priceNum >= HOT_MIN_GAIN) return true;
+        if (hotOnly) return false;
         const h = cache[it.name + "|" + (it.img || "")] || cache[it.name + "|"];
         if (!h) return true;
         if (Date.now() - h.t > CACHE_MS) return true;
@@ -1426,12 +1583,12 @@
     }
     function handleRestock(changed, hits, doc) {
       if (navigating) return;
-      const wantProfit = prefs.mode !== "wl" && mayQualify(changed);
+      const wantProfit = mayQualify(changed, prefs.mode === "wl");
       if (!hits.length && !wantProfit) { if (prefs.mode !== "wl") addLog("補貨：已存行情都沒達標，不處理"); return; }
       const fresh = refreshLive(doc);
       if (hits.length) { hitAlert(hits, false, fresh); return; }
       if (fresh) {
-        pendingKind = "profit"; lastPendingKind = "profit"; grabbed = false; skipLogged = false;
+        pendingKind = "profit"; lastPendingKind = "profit"; grabbed = false; skipLogged = false; failedGrab.clear();
         setSt("補貨了，用最新行情判斷…", "#c0392b");
         run();
       } else reloadFor("profit", "補貨了，重新載入檢查利潤商品…");
