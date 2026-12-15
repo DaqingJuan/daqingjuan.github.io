@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.15
+// @version      1.16
 // @description  NPC shop haggle page: prefill the offer box with the shopkeeper's full asking price (no haggling); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -10,6 +10,8 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js
 // ==/UserScript==
 //
+// v1.16：
+//   - 畫面簡化：不再顯示「← 原價 → 出價（市價約 …）」，只在需要注意時才顯示一行提示（驗證、異常高價、無市價未自動送出）。
 // v1.15：
 //   - 修正：頁面上的餘額（You have … on hand）被當成店主開價，會把自己的 NP 餘額（例如 2,000 萬）填進出價並自動送出。現在讀價時排除餘額行。
 //   - 自動送出需要市價比對：沒有市價時只填入，不自動送出，提示自己按。
@@ -166,8 +168,7 @@
     input.parentElement && input.parentElement.querySelector('.hpp-auto') && input.parentElement.querySelector('.hpp-auto').remove();
     const b = document.createElement('span');
     b.className = 'hpp-badge';
-    const mktTxt = marketPrice ? `（市價約 ${marketPrice.toLocaleString()}）` : '';
-    b.textContent = ' ← ' + (price ? price.toLocaleString() : '?') + ' → ' + (offer ? offer.toLocaleString() : '?') + mktTxt + ' ' + hint;
+    b.textContent = hint;
     b.style.cssText = `margin-left:6px;padding:2px 6px;border-radius:4px;background:${isError ? '#c0392b' : '#2e7d32'};color:#fff;font:bold 12px sans-serif;white-space:pre-wrap;display:inline-block;max-width:540px;vertical-align:top;`;
     input.insertAdjacentElement('afterend', b);
     const lab = document.createElement('label');
@@ -310,7 +311,7 @@
         input,
         price,
         0,
-        `⛔ 抓到異常高價（超過市價 ${HIGH_PRICE_RATIO} 倍），已攔截填入與自動送出！`,
+        `⛔ 價格異常偏高，已攔截（未填入、未送出），請自己確認`,
         marketPrice,
         true
       );

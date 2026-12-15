@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.8.0
+// @version      6.8.1
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,6 +24,8 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.8.1：
+//   - 修正行情對應：品名＋圖片對不到時，不再隨便採用同名商品的價格；只有同名商品行情一致才採用，避免把錯的市價（例如 38）寫進來。
 // v6.8.0：
 //   - 白名單新增「更新名單」：貼上 itemdb 複製的名單（「品名 240,000 NP」或「品名 | 價格」或純品名），自動清成純品名並取代白名單；名單內的高價商品會從高價名單移除。
 //   - 白名單框內附 itemdb 篩選頁連結（ets 1 頁、regular 3 頁，非難賣、利潤 20 萬以上）。
@@ -1058,14 +1060,18 @@
       } else {
         const items = itemsOf(r.json);
         const byKey = new Map();
+        const byName = new Map();
         for (const it of items) {
           const img = it.image?.id || (String(it.image?.url || it.image || "").match(/\/items\/([^/]+?)\.(gif|png|jpg)/i) || [])[1] || "";
           const val = { v: priceOf(it), r: it.rarity ?? null, s: it.saleStatus?.status ?? null, sp: it.saleStatus?.percent ?? null, t: now };
           byKey.set(it.name + "|" + img, val);
-          if (!byKey.has(it.name + "|")) byKey.set(it.name + "|", val);
+          byName.set(it.name, [...(byName.get(it.name) || []), val]);
         }
         for (const c of need) {
-          const got = byKey.get(c.key) || byKey.get(c.name + "|");
+          // 先用「品名＋圖片」精準對應；對不到時，只有同名商品的行情全部一致才採用，避免同名的其他商品把錯價寫進來
+          const named = byName.get(c.name) || [];
+          const sameName = named.length && named.every((x) => x.v === named[0].v) ? named[0] : null;
+          const got = byKey.get(c.key) || sameName;
           cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], t: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
