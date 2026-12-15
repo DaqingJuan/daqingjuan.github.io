@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.17
+// @version      1.19
 // @description  NPC shop haggle page: prefill the offer box with the shopkeeper's full asking price (no haggling); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -10,6 +10,10 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js
 // ==/UserScript==
 //
+// v1.19：
+//   - 議價送出後（成交、SOLD OUT 或其他結果頁）只要沒有出價欄，一律回商店繼續搶；不再因頁面上其他文字框而誤判為還在議價。
+// v1.18：
+//   - 讀價優先用商店原價：點商品時記下的店價若出現在頁面上（店主說的價格），直接採用；修正店主話裡的數字沒有 NP 單位而讀不到、改抓到其他大數字（如 220 萬）的問題。
 // v1.17：
 //   - 畫面簡化：不再顯示「← 原價 → 出價（原價／市價）」，只留必要提示（按 Q 送出、驗證、異常、未自動送出）。
 // v1.16：
@@ -94,6 +98,13 @@
       box = box.parentElement;
     }
     return null;
+  }
+
+  // 商店原價優先：點商品時記下的店價（hint.price），若頁面上也出現這個數字（店主說的價格），就直接用它，不再靠猜數字
+  function hintPriceOnPage(hintData) {
+    if (!hintData || !hintData.price) return null;
+    const nums = (document.body?.innerText || '').match(/\d[\d,]*/g) || [];
+    return nums.some(t => parseInt(t.replace(/,/g, ''), 10) === hintData.price) ? hintData.price : null;
   }
 
   function findAskingPrice(input) {
@@ -333,9 +344,16 @@
   let tries = 0;
   (function start() {
     const input = findInput();
-    if (!input && returnToShopIfGrabbing()) return;
-    const domPrice = findAskingPrice(input);
+    // 沒有出價欄＝議價已送出（成交、SOLD OUT 或其他結果頁）：稍等頁面載完，就直接回商店繼續搶
+    // 只看出價欄本身，不再因為頁面上別的文字框（例如網站搜尋）而誤判成還在議價
+    const hasOffer = !!document.querySelector('input[name="current_offer"]');
+    if (!hasOffer) {
+      if (tries++ < 3) { setTimeout(start, 200); return; }
+      returnToShopIfGrabbing();
+      return;
+    }
     const hintData = readHaggleHint();
+    const domPrice = hintPriceOnPage(hintData) || findAskingPrice(input);
     const usedFallback = !domPrice && tries >= 3 && hintData && !hintData.used;
     const price = domPrice || (usedFallback ? hintData.price : null);
     const prefilled = input ? (parseInt(String(input.value).replace(/,/g, ''), 10) || 0) : 0;
