@@ -11,7 +11,9 @@
 // ==/UserScript==
 //
 // v1.16：
-//   - 畫面簡化：不再顯示「← 原價 → 出價（市價約 …）」，只在需要注意時才顯示一行提示（驗證、異常高價、無市價未自動送出）。
+//   - 修正餘額子節點繞過漏洞：改採離線複製 + 區塊斷行過濾，徹底排除頁面上任何巢狀標籤內的 NP 餘額。
+//   - 調整讀價優先序：優先匹配店主對話句型，其次店主頭像區、表單附近，降低誤抓雜訊機率。
+//   - 新增「商店原價防呆」（0.5x ~ 1.35x）與送出前終檢；白名單無市價時改由商店原價防呆授權自動送出。
 // v1.15：
 //   - 修正：頁面上的餘額（You have … on hand）被當成店主開價，會把自己的 NP 餘額（例如 2,000 萬）填進出價並自動送出。現在讀價時排除餘額行。
 //   - 自動送出需要市價比對：沒有市價時只填入，不自動送出，提示自己按。
@@ -22,7 +24,9 @@
 (function () {
   'use strict';
 
-  const HIGH_PRICE_RATIO = 1.5; // 開價高於市價超過 1.5 倍時視為異常並攔截
+  const HIGH_PRICE_RATIO = 1.5;      // 開價高於市價超過 1.5 倍時視為異常並攔截
+  const SHOP_PRICE_MAX_RATIO = 1.35; // 開價高於商店原價超過 1.35 倍時攔截
+  const SHOP_PRICE_MIN_RATIO = 0.5;  // 開價低於商店原價 0.5 倍時攔截（防抓到無關小數字）
 
   function findInput() {
     return document.querySelector('input[name="current_offer"]') ||
@@ -36,37 +40,48 @@
       .filter(n => n > 0);
   }
 
-  // 餘額行（You have … on hand、Bank、Balance）不是店家開價，一律排除
+  const EXCLUDE_SEL = 'header, nav, footer, #header, #footer, .nav-top__2020, [id*="npanchor"], [class*="np-text"], .hpp-badge, .hpp-auto, .hpp-timing, script, style, noscript';
   const BALANCE_TEXT = /on hand|bank balance|balance|current np|餘額/i;
-  // 逐個元素取數字（略過頁首、導覽列、外掛標籤與含餘額的整塊容器），回傳依頁面順序的數字
+  const INLINE_BALANCE = /you\s+have\s+[\d,]+\s*(?:neopoints|np)\s*(?:on\s+hand)?/gi;
+  const KEEPER_SPEECH = /shopkeeper|says|want at least|not take less than|won't take less than|go lower than|asking|for this|for it|less than/i;
+
+  // 離線複製節點並按區塊斷行，將內層 <b>/<span> 餘額與整句餘額行一併清除
+  function cleanLinesOf(root) {
+    if (!root || (root.closest && root.closest(EXCLUDE_SEL))) return [];
+    const clone = root.cloneNode(true);
+    clone.querySelectorAll(EXCLUDE_SEL).forEach(el => el.remove());
+    clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+    clone.querySelectorAll('p, div, td, th, tr, li, center, h1, h2, h3, h4, form').forEach(el => {
+      el.prepend('\n');
+      el.append('\n');
+    });
+    return (clone.textContent || '')
+      .split('\n')
+      .map(line => line.replace(INLINE_BALANCE, '').replace(/\s+/g, ' ').trim())
+      .filter(line => line && !BALANCE_TEXT.test(line));
+  }
+
   function npNumbersIn(root) {
-    if (!root) return [];
     const out = [];
-    const els = [root, ...root.querySelectorAll('p, div, td, th, span, li, b, strong, font, center, label, h1, h2, h3, h4')];
-    for (const el of els) {
-      if (el.closest && el.closest('header, nav, footer, #header, #footer, .nav-top__2020, [id*="npanchor"], [class*="np-text"], .hpp-badge, .hpp-auto, .hpp-timing, script, style')) continue;
-      const t = (el.innerText || el.textContent || '').trim();
-      if (!t || BALANCE_TEXT.test(t)) continue;
-      out.push(...extractNpNumbers(t));
+    for (const line of cleanLinesOf(root)) {
+      out.push(...extractNpNumbers(line));
     }
     return out;
   }
 
-  // 備援一：找含「店主說話」關鍵字的區塊（只在前面的讀法都讀不到時才用）
-  function findAskingPriceByKeyword(input) {
-    const scopes = [];
-    const said = [...document.querySelectorAll('p, div, td, span, b')]
-      .filter(e => /shopkeeper|says|less than|want|offer/i.test(e.textContent) && /Neopoints|\bNP\b/i.test(e.textContent))
-      .sort((a, b) => a.textContent.length - b.textContent.length);
-    if (said[0]) scopes.push(said[0]);
-    if (input && input.form) scopes.push(input.form.parentElement || input.form);
-    for (const el of scopes) {
-      const nums = npNumbersIn(el);
+  // 優先一：直接從主內容區的乾淨行中，由下往上找含「店主說話」關鍵字的開價
+  function findAskingPriceByKeyword() {
+    const mainRoot = document.querySelector('#content, .content, #main, main') || document.body;
+    const lines = cleanLinesOf(mainRoot);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!KEEPER_SPEECH.test(lines[i])) continue;
+      const nums = extractNpNumbers(lines[i]);
       if (nums.length) return nums[nums.length - 1];
     }
     return null;
   }
-  // 備援二：店主頭像附近的對話文字
+
+  // 優先二：店主頭像附近的對話文字
   function findAskingPriceByKeeper() {
     const keeperImg = document.querySelector('img[src*="shopkeepers"], img[src*="/shops/"]');
     if (!keeperImg) return null;
@@ -80,25 +95,53 @@
   }
 
   function findAskingPrice(input) {
-    // 1. 優先在出價表單附近找數字
+    const kw = findAskingPriceByKeyword();
+    if (kw) return kw;
+
+    const kp = findAskingPriceByKeeper();
+    if (kp) return kp;
+
+    // 優先三：退回出價表單附近（取最接近輸入框的最後一個 NP 數字）
     let cur = (input && input.form) || input;
     for (let depth = 0; depth < 4 && cur && cur.parentElement; depth++) {
       cur = cur.parentElement;
       if (cur === document.body || cur.id === 'content' || cur.id === 'main' || cur.tagName === 'MAIN') break;
       const nums = npNumbersIn(cur);
-      if (nums.length) return nums[0];
+      if (nums.length) return nums[nums.length - 1];
     }
 
-    const kw = findAskingPriceByKeyword(input);
-    if (kw) return kw;
-    const kp = findAskingPriceByKeeper();
-    if (kp) return kp;
-    // 2. 退回主內容區（排除頁首、餘額、外掛標籤），取第一個符合的 NP 數字
+    // 優先四：主內容區最後備援（仍會受下方原價／市價雙重防呆保護）
     const mainRoot = document.querySelector('#content, .content, #main, main') || document.body;
     const mainNums = npNumbersIn(mainRoot);
     if (mainNums.length) return mainNums[0];
 
     return null;
+  }
+
+  // 雙重防呆校驗：商店原價（0.5x ~ 1.35x）＋市價（<= 1.5x）
+  function validateOffer(val, shopPrice, marketPrice) {
+    if (!val || val <= 0) return { ok: false, reason: '⛔ 出價數字無效，已攔截' };
+    if (shopPrice > 0) {
+      if (val > shopPrice * SHOP_PRICE_MAX_RATIO) {
+        return {
+          ok: false,
+          reason: `⛔ 開價異常過高（讀到 ${val.toLocaleString()}，超過商店原價 ${shopPrice.toLocaleString()} 的 ${SHOP_PRICE_MAX_RATIO} 倍），已攔截！`
+        };
+      }
+      if (val < shopPrice * SHOP_PRICE_MIN_RATIO) {
+        return {
+          ok: false,
+          reason: `⛔ 開價異常過低（讀到 ${val.toLocaleString()}，低於商店原價 ${shopPrice.toLocaleString()} 的 ${SHOP_PRICE_MIN_RATIO} 倍），疑似抓錯數字，已攔截！`
+        };
+      }
+    }
+    if (marketPrice > 0 && val > marketPrice * HIGH_PRICE_RATIO) {
+      return {
+        ok: false,
+        reason: `⛔ 抓到異常高價（超過市價 ${HIGH_PRICE_RATIO} 倍），已攔截填入與自動送出！`
+      };
+    }
+    return { ok: true, reason: '' };
   }
 
   const HAGGLE_HINT_KEY = 'npt-haggle-hint';
@@ -163,12 +206,16 @@
       .find(b => b.offsetParent !== null && !b.disabled) || null;
   }
 
-  function badge(input, price, offer, hint, marketPrice = null, isError = false) {
+  function badge(input, price, offer, hint, marketPrice = null, isError = false, shopPrice = null) {
     input.parentElement && input.parentElement.querySelector('.hpp-badge') && input.parentElement.querySelector('.hpp-badge').remove();
     input.parentElement && input.parentElement.querySelector('.hpp-auto') && input.parentElement.querySelector('.hpp-auto').remove();
     const b = document.createElement('span');
     b.className = 'hpp-badge';
-    b.textContent = hint;
+    const meta = [];
+    if (shopPrice) meta.push(`原價 ${shopPrice.toLocaleString()}`);
+    if (marketPrice) meta.push(`市價約 ${marketPrice.toLocaleString()}`);
+    const metaTxt = meta.length ? `（${meta.join('｜')}）` : '';
+    b.textContent = ' ← ' + (price ? price.toLocaleString() : '?') + ' → ' + (offer ? offer.toLocaleString() : '?') + metaTxt + ' ' + hint;
     b.style.cssText = `margin-left:6px;padding:2px 6px;border-radius:4px;background:${isError ? '#c0392b' : '#2e7d32'};color:#fff;font:bold 12px sans-serif;white-space:pre-wrap;display:inline-block;max-width:540px;vertical-align:top;`;
     input.insertAdjacentElement('afterend', b);
     const lab = document.createElement('label');
@@ -297,24 +344,23 @@
 
     if ((!input || (!price && !prefilled)) && tries++ < 20) { setTimeout(start, 150); return; }
     if (!input) return;
+
+    const shopPrice = hintData?.price || null;
+    const marketPrice = hintData?.market || null;
+    const isWl = !!hintData?.isWl;
+
     if (!price && !prefilled) {
       target = input;
-      badge(input, null, 0, '讀不到店主開價，請自己填價再送出（自動送出已略過）\n頁面上寫的：' + pageClues(input), hintData?.market || null, true);
+      badge(input, null, 0, '讀不到店主開價，請自己填價再送出（自動送出已略過）\n頁面上寫的：' + pageClues(input), marketPrice, true, shopPrice);
       return;
     }
 
-    const marketPrice = hintData?.market || null;
-    if (price && marketPrice && price > marketPrice * HIGH_PRICE_RATIO) {
+    const candidateOffer = prefilled || price;
+    const check = validateOffer(candidateOffer, shopPrice, marketPrice);
+    if (!check.ok) {
       target = input;
       lockedHighPrice = true;
-      badge(
-        input,
-        price,
-        0,
-        `⛔ 價格異常偏高，已攔截（未填入、未送出），請自己確認`,
-        marketPrice,
-        true
-      );
+      badge(input, price, 0, check.reason, marketPrice, true, shopPrice);
       return;
     }
 
@@ -322,27 +368,31 @@
     target = input;
     const cap = petCaptcha(input);
     const btn = findSubmit(input);
-    const fbTag = usedFallback ? '（商店原價備援）' : '';
+    const fbTag = usedFallback ? '（商店原價備援）' : (!marketPrice && isWl && shopPrice ? '（白名單原價核驗）' : '');
     const hint = (cap ? '這頁有驗證圖，請自己完成驗證再送出'
       : (btn && !isTurnstilePending()) ? (HOTKEY ? '按 ' + HOTKEY.toUpperCase() + ' 或 Enter 送出' : '按 Enter 送出')
       : '送出按鈕還不能按，等網站驗證…') + fbTag;
 
     let offer = prefilled;
     if (!offer && price) { offer = price; setValue(input, offer); }
-    // 沒有市價可比對時只填入、不自動送出，避免未經比對的價格直接出價
-    const noMarket = !marketPrice && autoOn();
-    badge(input, price, offer, noMarket ? hint + '\n⚠ 沒有市價可比對，未自動送出，請確認價格後自己按' : hint, marketPrice, false);
+
+    // 自動送出授權：有市價比對，或為白名單且有商店原價比對（皆已通過 validateOffer）
+    const canAutoSubmit = Boolean(marketPrice || (isWl && shopPrice));
+    const blockNote = !canAutoSubmit && autoOn()
+      ? '\n⚠ 缺少市價或白名單原價比對，未自動送出，請確認價格後自己按'
+      : '';
+    badge(input, price, offer, hint + blockNote, marketPrice, false, shopPrice);
     timingBadge('議價頁就緒');
 
     (cap || btn || input).scrollIntoView({ behavior: 'instant', block: 'center' });
     if (!cap) { try { input.focus({ preventScroll: true }); input.select && input.select(); } catch (err) {} }
 
-    if (autoOn() && !submitted && marketPrice) autoSubmit(input, price, offer, marketPrice);
+    if (autoOn() && !submitted && canAutoSubmit) autoSubmit(input, price, offer, shopPrice, marketPrice);
   })();
 
-  function autoSubmit(input, price, offer, marketPrice = null) {
+  function autoSubmit(input, price, offer, shopPrice = null, marketPrice = null) {
     const t0 = Date.now();
-    const say = (msg, isError = false) => badge(input, price, offer, msg, marketPrice, isError);
+    const say = (msg, isError = false) => badge(input, price, offer, msg, marketPrice, isError, shopPrice);
     const iv = setInterval(() => {
       if (submitted || submitting || lockedHighPrice) { clearInterval(iv); return; }
       if (!autoOn()) { clearInterval(iv); return; }
@@ -358,6 +408,15 @@
         setTimeout(() => {
           if (submitted || !autoOn() || lockedHighPrice || !autoQuotaOk() || petCaptcha(input) || isTurnstilePending()) {
             submitting = false;
+            return;
+          }
+          // 送出前最後一次防呆複檢，確保輸入框內數字絕不異常
+          const liveVal = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
+          const liveCheck = validateOffer(liveVal, shopPrice, marketPrice);
+          if (!liveCheck.ok) {
+            lockedHighPrice = true;
+            submitting = false;
+            say(liveCheck.reason, true);
             return;
           }
           const liveBtn = findSubmit(input);

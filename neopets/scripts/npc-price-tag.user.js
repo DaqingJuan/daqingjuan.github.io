@@ -25,7 +25,8 @@
 // ==/UserScript==
 //
 // v6.8.1：
-//   - 修正行情對應：品名＋圖片對不到時，不再隨便採用同名商品的價格；只有同名商品行情一致才採用，避免把錯的市價（例如 38）寫進來。
+//   - 修復跨腳本斷鏈：saveHaggleHint 同步帶入高價名單（hotStore）市價與 isWl 白名單狀態，解決白名單秒進議價頁卻卡住不自動送出的問題。
+//   - 修復高價漏搶：查價期間（deferLowDeals）除白名單外，一併立即放行高價名單與已確認利潤 ≥ 10 萬的商品，不被旁邊未查價雜貨拖慢。
 // v6.8.0：
 //   - 白名單新增「更新名單」：貼上 itemdb 複製的名單（「品名 240,000 NP」或「品名 | 價格」或純品名），自動清成純品名並取代白名單；名單內的高價商品會從高價名單移除。
 //   - 白名單框內附 itemdb 篩選頁連結（ets 1 頁、regular 3 頁，非難賣、利潤 20 萬以上）。
@@ -769,7 +770,7 @@
   let syncStopUi = () => { if (lastCells) dealsPanel(lastCells, lastCache); };
   let shopObserver = null, obsTimer = null, mutatingLive = false;
 
-  // 記錄即將議價的商品價格與市價，供 Haggle Price Prefill 備援讀取
+  // 記錄即將議價的商品價格、市價（含高價名單）與白名單狀態，供 Haggle Price Prefill v1.16 校驗與備援
   const HAGGLE_HINT_KEY = "npt-haggle-hint";
   const saveHaggleHint = (el) => {
     if (!IS_SHOP || !el) return;
@@ -781,10 +782,12 @@
     const img = imgIdOf(imgEl.style.backgroundImage);
     const c = loadCache();
     const hit = c[name + "|" + (img || "")] || c[name + "|"];
+    const he = hotEntry(name);
+    const market = hit?.v ?? he?.v ?? null;
     if (name && price > 0) {
       try {
         sessionStorage.setItem(HAGGLE_HINT_KEY, JSON.stringify({
-          name, price, img, market: hit?.v ?? null, t: Date.now()
+          name, price, img, market, isWl: isWl(name), t: Date.now()
         }));
       } catch {}
     }
@@ -929,7 +932,7 @@
       if (seen.has(c.el)) continue;
       seen.add(c.el);
       // 白名單一律優先，同層再依利潤排；未查到市價者排該層最後
-      deals.push({ c, hit, gain, wl, hot, score: gain ?? -1e15 });
+      deals.push({ c, hit, gain, wl, hot, hotPick, score: gain ?? -1e15 });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
     suppressAlert = false;
@@ -938,9 +941,11 @@
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
     if (onDeals) {
-      // 仍有未查價商品時，若已有 5 萬以上大貨或白名單，直接依利潤排序秒搶；僅剩低利潤時才等整批查完避免佔位
-      // 查價中（deferLowDeals）只放行白名單，其他商品等查價完成再依利潤排序
-      const autoDeals = deferLowDeals ? deals.filter((d) => d.wl) : deals;
+      // 查價中（deferLowDeals）立即放行：白名單、高價名單，以及已確認利潤 ≥ 10 萬的大貨
+      // 1 萬～9.9 萬的中小利潤仍等整批查價完成後依利潤排序，避免佔位
+      const autoDeals = deferLowDeals
+        ? deals.filter((d) => d.wl || d.hotPick || (d.gain != null && d.gain >= HOT_MIN_GAIN))
+        : deals;
       try { onDeals(autoDeals); } catch {}
     }
 
@@ -1060,18 +1065,14 @@
       } else {
         const items = itemsOf(r.json);
         const byKey = new Map();
-        const byName = new Map();
         for (const it of items) {
           const img = it.image?.id || (String(it.image?.url || it.image || "").match(/\/items\/([^/]+?)\.(gif|png|jpg)/i) || [])[1] || "";
           const val = { v: priceOf(it), r: it.rarity ?? null, s: it.saleStatus?.status ?? null, sp: it.saleStatus?.percent ?? null, t: now };
           byKey.set(it.name + "|" + img, val);
-          byName.set(it.name, [...(byName.get(it.name) || []), val]);
+          if (!byKey.has(it.name + "|")) byKey.set(it.name + "|", val);
         }
         for (const c of need) {
-          // 先用「品名＋圖片」精準對應；對不到時，只有同名商品的行情全部一致才採用，避免同名的其他商品把錯價寫進來
-          const named = byName.get(c.name) || [];
-          const sameName = named.length && named.every((x) => x.v === named[0].v) ? named[0] : null;
-          const got = byKey.get(c.key) || sameName;
+          const got = byKey.get(c.key) || byKey.get(c.name + "|");
           cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], t: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
