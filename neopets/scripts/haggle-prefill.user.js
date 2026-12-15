@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.14
+// @version      1.15
 // @description  NPC shop haggle page: prefill the offer box with the shopkeeper's full asking price (no haggling); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -10,6 +10,9 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js
 // ==/UserScript==
 //
+// v1.15：
+//   - 修正：頁面上的餘額（You have … on hand）被當成店主開價，會把自己的 NP 餘額（例如 2,000 萬）填進出價並自動送出。現在讀價時排除餘額行。
+//   - 自動送出需要市價比對：沒有市價時只填入，不自動送出，提示自己按。
 // v1.14：
 //   - 併入磁碟版 v1.11 的讀價備援：前面的讀法都讀不到時，再依「店主說話」關鍵字與店主頭像附近的文字找開價。
 //   - 其餘行為與 v1.13 相同。
@@ -31,6 +34,22 @@
       .filter(n => n > 0);
   }
 
+  // 餘額行（You have … on hand、Bank、Balance）不是店家開價，一律排除
+  const BALANCE_TEXT = /on hand|bank balance|balance|current np|餘額/i;
+  // 逐個元素取數字（略過頁首、導覽列、外掛標籤與含餘額的整塊容器），回傳依頁面順序的數字
+  function npNumbersIn(root) {
+    if (!root) return [];
+    const out = [];
+    const els = [root, ...root.querySelectorAll('p, div, td, th, span, li, b, strong, font, center, label, h1, h2, h3, h4')];
+    for (const el of els) {
+      if (el.closest && el.closest('header, nav, footer, #header, #footer, .nav-top__2020, [id*="npanchor"], [class*="np-text"], .hpp-badge, .hpp-auto, .hpp-timing, script, style')) continue;
+      const t = (el.innerText || el.textContent || '').trim();
+      if (!t || BALANCE_TEXT.test(t)) continue;
+      out.push(...extractNpNumbers(t));
+    }
+    return out;
+  }
+
   // 備援一：找含「店主說話」關鍵字的區塊（只在前面的讀法都讀不到時才用）
   function findAskingPriceByKeyword(input) {
     const scopes = [];
@@ -40,7 +59,7 @@
     if (said[0]) scopes.push(said[0]);
     if (input && input.form) scopes.push(input.form.parentElement || input.form);
     for (const el of scopes) {
-      const nums = extractNpNumbers(el.textContent);
+      const nums = npNumbersIn(el);
       if (nums.length) return nums[nums.length - 1];
     }
     return null;
@@ -51,7 +70,7 @@
     if (!keeperImg) return null;
     let box = keeperImg.parentElement;
     for (let k = 0; k < 3 && box && box !== document.body; k++) {
-      const nums = extractNpNumbers(box.textContent);
+      const nums = npNumbersIn(box);
       if (nums.length) return nums[nums.length - 1];
       box = box.parentElement;
     }
@@ -64,9 +83,7 @@
     for (let depth = 0; depth < 4 && cur && cur.parentElement; depth++) {
       cur = cur.parentElement;
       if (cur === document.body || cur.id === 'content' || cur.id === 'main' || cur.tagName === 'MAIN') break;
-      const clone = cur.cloneNode(true);
-      clone.querySelectorAll('.hpp-badge, .hpp-auto, .hpp-timing, script, style').forEach(el => el.remove());
-      const nums = extractNpNumbers(clone.innerText || clone.textContent || '');
+      const nums = npNumbersIn(cur);
       if (nums.length) return nums[0];
     }
 
@@ -76,17 +93,8 @@
     if (kp) return kp;
     // 2. 退回主內容區（排除頁首、餘額、外掛標籤），取第一個符合的 NP 數字
     const mainRoot = document.querySelector('#content, .content, #main, main') || document.body;
-    if (mainRoot) {
-      const clone = mainRoot.cloneNode(true);
-      clone.querySelectorAll('header, nav, footer, #header, #footer, .nav-top__2020, [id*="npanchor"], [class*="np-text"], .hpp-badge, .hpp-auto, .hpp-timing, script, style')
-        .forEach(el => el.remove());
-      const txt = clone.innerText || clone.textContent || '';
-      const filteredLines = txt.split('\n')
-        .filter(line => !/you have|on hand|bank|balance|current np/i.test(line))
-        .join('\n');
-      const nums = extractNpNumbers(filteredLines);
-      if (nums.length) return nums[0];
-    }
+    const mainNums = npNumbersIn(mainRoot);
+    if (mainNums.length) return mainNums[0];
 
     return null;
   }
@@ -320,13 +328,15 @@
 
     let offer = prefilled;
     if (!offer && price) { offer = price; setValue(input, offer); }
-    badge(input, price, offer, hint, marketPrice, false);
+    // 沒有市價可比對時只填入、不自動送出，避免未經比對的價格直接出價
+    const noMarket = !marketPrice && autoOn();
+    badge(input, price, offer, noMarket ? hint + '\n⚠ 沒有市價可比對，未自動送出，請確認價格後自己按' : hint, marketPrice, false);
     timingBadge('議價頁就緒');
 
     (cap || btn || input).scrollIntoView({ behavior: 'instant', block: 'center' });
     if (!cap) { try { input.focus({ preventScroll: true }); input.select && input.select(); } catch (err) {} }
 
-    if (autoOn() && !submitted) autoSubmit(input, price, offer, marketPrice);
+    if (autoOn() && !submitted && marketPrice) autoSubmit(input, price, offer, marketPrice);
   })();
 
   function autoSubmit(input, price, offer, marketPrice = null) {
