@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.16
+// @version      1.17
 // @description  NPC shop haggle page: prefill the offer box with the shopkeeper's full asking price (no haggling); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -10,6 +10,8 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js
 // ==/UserScript==
 //
+// v1.17：
+//   - 畫面簡化：不再顯示「← 原價 → 出價（原價／市價）」，只留必要提示（按 Q 送出、驗證、異常、未自動送出）。
 // v1.16：
 //   - 修正餘額子節點繞過漏洞：改採離線複製 + 區塊斷行過濾，徹底排除頁面上任何巢狀標籤內的 NP 餘額。
 //   - 調整讀價優先序：優先匹配店主對話句型，其次店主頭像區、表單附近，降低誤抓雜訊機率。
@@ -211,11 +213,7 @@
     input.parentElement && input.parentElement.querySelector('.hpp-auto') && input.parentElement.querySelector('.hpp-auto').remove();
     const b = document.createElement('span');
     b.className = 'hpp-badge';
-    const meta = [];
-    if (shopPrice) meta.push(`原價 ${shopPrice.toLocaleString()}`);
-    if (marketPrice) meta.push(`市價約 ${marketPrice.toLocaleString()}`);
-    const metaTxt = meta.length ? `（${meta.join('｜')}）` : '';
-    b.textContent = ' ← ' + (price ? price.toLocaleString() : '?') + ' → ' + (offer ? offer.toLocaleString() : '?') + metaTxt + ' ' + hint;
+    b.textContent = hint;
     b.style.cssText = `margin-left:6px;padding:2px 6px;border-radius:4px;background:${isError ? '#c0392b' : '#2e7d32'};color:#fff;font:bold 12px sans-serif;white-space:pre-wrap;display:inline-block;max-width:540px;vertical-align:top;`;
     input.insertAdjacentElement('afterend', b);
     const lab = document.createElement('label');

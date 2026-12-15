@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.8.1
+// @version      6.8.2
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,6 +24,9 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.8.2：
+//   - 移除「更新名單」功能（白名單框的更新區與 7 天提醒），白名單改回手動貼上、按「儲存白名單」。
+//   - 加回行情對應修正：品名＋圖片對不到時，只有同名商品行情一致才採用，避免把別的同名商品價格寫進來。
 // v6.8.1：
 //   - 修復跨腳本斷鏈：saveHaggleHint 同步帶入高價名單（hotStore）市價與 isWl 白名單狀態，解決白名單秒進議價頁卻卡住不自動送出的問題。
 //   - 修復高價漏搶：查價期間（deferLowDeals）除白名單外，一併立即放行高價名單與已確認利潤 ≥ 10 萬的商品，不被旁邊未查價雜貨拖慢。
@@ -76,8 +79,6 @@
   const CACHE_KEY = "npt-cache-v1";
   const PREF_KEY = "npt-prefs-v3";
   const WL_KEY = "npt-whitelist-v4";
-  const WL_UPD_KEY = "npt-wl-updated-v1";   // 白名單上次用「更新名單」的時間（毫秒）
-  const WL_STALE_DAYS = 7;
   const HOT_KEY = "npt-hot-v1";
   const HOT_MIN_GAIN = 100000;          // 高價名單門檻：市價 − 店價 ≥ 10 萬
   const HOT_TTL = 12 * 60 * 60 * 1000;  // 名單內市價 12 小時內不重查
@@ -181,34 +182,6 @@
       else wl.push(line);
     }
     return { wl, hot };
-  }
-
-  // ---------- 白名單更新：清理 itemdb 複製的名單、超過 7 天提醒 ----------
-  // 去掉行尾價格：「 | 285000000」「 240,000 NP」「 240000」等；不動品名結尾的小數字（如 treasure map 1）
-  const WL_PRICE_TAIL = /(?:\s*[|｜]\s*[\d,]+|\s+\d[\d,]*\s*NP|\s+\d{1,3}(?:,\d{3})+|\s+\d{5,})\s*(?:NP)?\s*$/i;
-  function cleanWlList(text) {
-    const out = [], seen = new Set();
-    for (const raw of String(text || "").split("\n")) {
-      let line = raw.trim().replace(/^[-•*]\s*/, "");
-      if (!line || line.startsWith("#")) continue;
-      if (/^[\d,.\s]+(NP)?$/i.test(line)) continue;   // 單獨一行的價格（itemdb 複製時品名與價格分行）
-      line = line.replace(WL_PRICE_TAIL, "").trim();
-      const k = norm(line);
-      if (!k || seen.has(k)) continue;
-      seen.add(k);
-      out.push(line);
-    }
-    return out;
-  }
-  const wlUpdatedAt = () => +GM_getValue(WL_UPD_KEY, "0") || 0;
-  const wlIsStale = () => { const t = wlUpdatedAt(); return !t || Date.now() - t >= WL_STALE_DAYS * 86400000; };
-  function wlStaleText() {
-    const t = wlUpdatedAt();
-    if (!t) return `⚠ 尚未用「更新名單」更新過白名單，建議貼上最新名單（每 ${WL_STALE_DAYS} 天更新一次）`;
-    const d = new Date(t);
-    const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    const days = Math.floor((Date.now() - t) / 86400000);
-    return wlIsStale() ? `⚠ 上次更新 ${ds}（${days} 天前），已超過 ${WL_STALE_DAYS} 天，建議更新` : `上次更新 ${ds}（${days} 天前）`;
   }
 
   const PENDING_KEY = "npt-pending-hit";
@@ -641,13 +614,6 @@
     .npt-deals .toggles .wlbtn { border: 1px solid #9b00ff; background: #fff; color: #7b00cc; border-radius: 5px; padding: 0 6px; font: 700 11px sans-serif; cursor: pointer; }
     .npt-deals .wlbox { margin: 4px 0; }
     .npt-deals .wlbox textarea { width: 100%; box-sizing: border-box; height: 90px; font: 12px/1.35 monospace; }
-    .npt-deals .wlupd { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #d8c2ff; }
-    .npt-deals .wlupd textarea { height: 70px; }
-    .npt-deals .wlstale { font-size: 12px; color: #444; margin-bottom: 3px; }
-    .npt-deals .wlstale.warn { color: #c0392b; font-weight: 700; }
-    .npt-deals .wllinks { font-size: 12px; color: #444; margin-bottom: 3px; line-height: 1.6; }
-    .npt-deals .wllinks a { color: #7b00cc; font-weight: 700; }
-    .npt-deals .wlmsg { font-size: 12px; margin-left: 6px; }
     .npt-deals .wlbox button { margin-top: 3px; border: 0; border-radius: 5px; padding: 3px 9px; background: #9b00ff; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
     .npt-deals .hk { font-size: 11.5px; color: #17824a; font-weight: 700; margin: 2px 0; }
     .npt-deals .stop-notice { font-size: 11.5px; color: #c0392b; font-weight: 700; background: #fdeaea; border: 1px solid #e65a5a; border-radius: 5px; padding: 3px 6px; margin: 3px 0; }
@@ -828,7 +794,7 @@
       `<label><input type="checkbox" data-pref="hideHts">不列難賣</label>` +
       `<label><input type="checkbox" data-pref="soundAlert">提示音</label>` +
       `<button type="button" class="wlbtn"></button></div>` +
-      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 250000"></textarea><button type="button">儲存白名單</button><div class="wlupd"><div class="wlstale"></div><div class="wllinks">itemdb 篩選頁（非難賣、利潤 20 萬以上，每頁 192 筆，依序複製貼進下面框）：<a href="https://itemdb.com.br/search?restockProfit=200000&type%5B%5D=ets&limit=192" target="_blank" rel="noopener">ets</a> ｜ <a href="https://itemdb.com.br/search?restockProfit=200000&type%5B%5D=regular&limit=192" target="_blank" rel="noopener">regular 1</a> <a href="https://itemdb.com.br/search?restockProfit=200000&type%5B%5D=regular&limit=192&page=2" target="_blank" rel="noopener">2</a> <a href="https://itemdb.com.br/search?restockProfit=200000&type%5B%5D=regular&limit=192&page=3" target="_blank" rel="noopener">3</a></div><textarea class="wlnew" placeholder="把 itemdb 複製的名單貼進來（可多頁依序貼上，會累加）。支援「品名 240,000 NP」、「品名 | 價格」或純品名，會自動清成純品名"></textarea><button type="button" class="wlupdbtn">用這份取代白名單</button><span class="wlmsg"></span></div></div>` +
+      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 250000"></textarea><button type="button">儲存白名單</button></div>` +
       `<div class="hk" hidden>⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` +
       `<div class="rows-wrap"></div>` +
       `<div class="disc"></div>`;
@@ -870,29 +836,6 @@
       shownHotKeys = new Set();
       wlOpen = false;
       wlBox.hidden = true;
-      if (lastCells) { paint(lastCells, lastCache); dealsPanel(lastCells, lastCache); }
-    };
-    wlBox.querySelector(".wlupdbtn").onclick = () => {
-      const msg = wlBox.querySelector(".wlmsg");
-      const names = cleanWlList(wlBox.querySelector(".wlnew").value);
-      if (!names.length) { msg.style.color = "#c0392b"; msg.textContent = "沒有可用的品名，請先貼上名單"; return; }
-      if (!confirm(`白名單將從 ${whitelist.length} 項換成 ${names.length} 項，確定取代？`)) return;
-      saveWl(names);
-      // 白名單已收錄的高價商品從高價名單移除（墓碑紀錄，多分頁合併時不會被寫回）
-      const inWl = new Set(names.map(norm));
-      const now = Date.now();
-      for (const k of Object.keys(hotStore)) {
-        const e = hotStore[k];
-        if (!e.del && inWl.has(k)) hotStore[k] = { name: e.name, v: e.v, t: now, del: true };
-      }
-      saveHot();
-      try { GM_setValue(WL_UPD_KEY, String(now)); } catch {}
-      wlBox.querySelector(".wlnew").value = "";
-      msg.style.color = "#1f9d55";
-      msg.textContent = `已更新：白名單 ${names.length} 項`;
-      const stale = wlBox.querySelector(".wlstale");
-      stale.textContent = wlStaleText();
-      stale.classList.toggle("warn", wlIsStale());
       if (lastCells) { paint(lastCells, lastCache); dealsPanel(lastCells, lastCache); }
     };
     document.body.appendChild(box);
@@ -960,9 +903,7 @@
     box.querySelector(".stop-notice").hidden = autoOn;
     box.querySelectorAll("input[name=npt-mode]").forEach((r) => { r.checked = prefs.mode === r.value; });
     box.querySelectorAll("input[data-pref]").forEach((inp) => { inp.checked = !!prefs[inp.dataset.pref]; });
-    box.querySelector(".wlbtn").textContent = `白名單 ${whitelist.length}｜高價 ${Object.values(hotStore).filter((e) => !e.del).length}${wlIsStale() ? " ⚠" : ""}`;
-    box.querySelector(".wlstale").textContent = wlStaleText();
-    box.querySelector(".wlstale").classList.toggle("warn", wlIsStale());
+    box.querySelector(".wlbtn").textContent = `白名單 ${whitelist.length}｜高價 ${Object.values(hotStore).filter((e) => !e.del).length}`;
     box.querySelector(".wlbox").hidden = !wlOpen;
     box.querySelector(".hk").hidden = !(deals.length && HOTKEY);
 
@@ -1065,14 +1006,18 @@
       } else {
         const items = itemsOf(r.json);
         const byKey = new Map();
+        const byName = new Map();
         for (const it of items) {
           const img = it.image?.id || (String(it.image?.url || it.image || "").match(/\/items\/([^/]+?)\.(gif|png|jpg)/i) || [])[1] || "";
           const val = { v: priceOf(it), r: it.rarity ?? null, s: it.saleStatus?.status ?? null, sp: it.saleStatus?.percent ?? null, t: now };
           byKey.set(it.name + "|" + img, val);
-          if (!byKey.has(it.name + "|")) byKey.set(it.name + "|", val);
+          byName.set(it.name, [...(byName.get(it.name) || []), val]);
         }
         for (const c of need) {
-          const got = byKey.get(c.key) || byKey.get(c.name + "|");
+          // 先用「品名＋圖片」精準對應；對不到時，只有同名商品的行情全部一致才採用，避免同名的其他商品把錯價寫進來
+          const named = byName.get(c.name) || [];
+          const sameName = named.length && named.every((x) => x.v === named[0].v) ? named[0] : null;
+          const got = byKey.get(c.key) || sameName;
           cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], t: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
