@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.8.2
+// @version      6.9.0
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,6 +24,11 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.9.0：
+//   - 行情有疑慮（快取過舊、itemdb 標灌水／半年沒更新／待確認、只對到同名商品）時只列出、不自動搶，也不交給議價腳本當市價；白名單照舊。
+//   - itemdb 回的不是行情資料時當成查詢失敗；價格 0 顯示「無行情」。
+//   - 驗證頁／403／429／登出／看不懂的頁面就停手，只有按「繼續盯貨」才恢復（不再每 60 秒自動重試）；驗證、403、429、登出會讓其他分頁一起停，10 分鐘內新開的監視器也先停著。
+//   - 自動按 Yes 只對當下那個購買視窗有效：視窗關掉、改點別件、視窗寫的是別件商品或停手就取消；有 Turnstile 欄位但還沒通過時不按。
 // v6.8.2：
 //   - 移除「更新名單」功能（白名單框的更新區與 7 天提醒），白名單改回手動貼上、按「儲存白名單」。
 //   - 加回行情對應修正：品名＋圖片對不到時，只有同名商品行情一致才採用，避免把別的同名商品價格寫進來。
@@ -483,7 +488,31 @@
   }
 
   const itemsOf = (json) => (!json ? [] : Array.isArray(json) ? json : Object.values(json)).filter((x) => x && typeof x === "object" && x.name);
-  const priceOf = (it) => (it.price && typeof it.price === "object" ? it.price.value : it.price) ?? null;
+  // 0 代表 itemdb 還沒有價格，不能當成「市價 0」
+  const priceOf = (it) => {
+    const v = it.price && typeof it.price === "object" ? it.price.value : it.price;
+    return v > 0 ? v : null;
+  };
+  // itemdb 自己標的風險：v2 是 price.flags；v1 只有 inflated 和 addedAt
+  const flagsOf = (it) => {
+    const p = it.price;
+    if (!p || typeof p !== "object") return [];
+    if (Array.isArray(p.flags)) return p.flags;
+    const f = [];
+    if (p.inflated) f.push("inflation");
+    if (p.addedAt && Date.now() - Date.parse(p.addedAt) > 182 * 86400000) f.push("outdated");
+    return f;
+  };
+  // 這筆行情能不能拿來「自動」搶：不能就回傳原因，能就回傳 null
+  const DOUBT = { inflation: "灌水價", outdated: "行情半年以上沒更新", unconfirmed: "價格待人工確認", unknown: "無行情", nameonly: "只對到同名商品" };
+  function priceDoubt(name, hit) {
+    if (!hit || !(hit.v > 0)) return "無行情";
+    const flag = (hit.f || []).find((x) => DOUBT[x]);
+    if (flag) return DOUBT[flag];
+    const he = hotEntry(name);
+    const ttl = he && he.v === hit.v ? HOT_TTL : CACHE_MS; // 高價名單的價格沿用原本的 12 小時
+    return Date.now() - hit.t > ttl ? "行情過舊" : null;
+  }
 
   // ---------- 背景計時（Worker；不受背景分頁的計時器節流，失敗時退回一般計時器） ----------
   const bgTimer = (() => {
@@ -549,7 +578,7 @@
     for (let i = 0; i < list.length; i += 100) {
       if (i) await sleep(1500);
       last = await lookupChunk(list.slice(i, i + 100));
-      if (last.status !== 200) return last;
+      if (last.status !== 200 || last.bad) return last;
       const items = itemsOf(last.json);
       items.forEach((it, k) => (all[i + "_" + k] = it));
     }
@@ -566,7 +595,8 @@
       const r1 = await post("https://itemdb.com.br/api/v1/items/many", { name: list.map((x) => x.name) });
       if (r1.status === 200 && itemsOf(r1.json).length) r = r1;
     }
-    return r;
+    // 200 卻讀不出資料（例如回了驗證頁）是「查詢失敗」，不是「查無行情」
+    return r.status === 200 && !r.json ? { status: 200, json: null, bad: true } : r;
   }
 
   // ---------- 樣式 ----------
@@ -676,7 +706,8 @@
       if (!hit && !wl) continue;
       const tag = document.createElement("span");
       tag.className = "npt-tag";
-      const age = hit && Date.now() - hit.t > CACHE_MS ? `\n（${Math.round((Date.now() - hit.t) / 3600000)} 小時前的價格，背景更新中）` : "";
+      const doubt = hit?.v != null ? priceDoubt(c.name, hit) : null;
+      const age = !doubt ? "" : `\n⚠ ${doubt}` + (doubt === "行情過舊" ? `（${Math.round((Date.now() - hit.t) / 3600000)} 小時前的價格）` : "");
       if (wl) {
         tag.classList.add("wl");
         tag.textContent = hit?.v != null ? "★ " + zh(hit.v) : "★ 白名單";
@@ -747,9 +778,10 @@
     const price = num(imgEl.dataset.price);
     const img = imgIdOf(imgEl.style.backgroundImage);
     const c = loadCache();
-    const hit = c[name + "|" + (img || "")] || c[name + "|"];
     const he = hotEntry(name);
-    const market = hit?.v ?? he?.v ?? null;
+    const rec = c[name + "|" + (img || "")] || c[name + "|"] || (he && { v: he.v, t: he.t });
+    // 只把可信的行情交給議價腳本（它拿市價決定要不要自動送出）
+    const market = rec && !priceDoubt(name, rec) ? rec.v : null;
     if (name && price > 0) {
       try {
         sessionStorage.setItem(HAGGLE_HINT_KEY, JSON.stringify({
@@ -858,7 +890,10 @@
       const hit = cache[c.key];
       const wl = isWl(c.name);
       const gain = hit && hit.v != null && c.shopPrice ? hit.v - c.shopPrice : null;
-      if (hit) learnHot(c.name, hit.v, hit.t, gain);
+      // 白名單照搶不看行情；其他商品的行情有疑慮就只列出、不自動搶
+      const block = wl || gain == null ? null : priceDoubt(c.name, hit);
+      // 被 itemdb 標記的價格不收進高價名單（名單只存數字，標記會弄丟）
+      if (hit && !hit.f?.length) learnHot(c.name, hit.v, hit.t, gain);
       const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
       // 高價名單：利潤達 10 萬且在名單內的商品，每種模式都納入（白名單模式也是）
       const hotPick = !wl && gain != null && gain >= HOT_MIN_GAIN && !!hotEntry(c.name);
@@ -867,7 +902,7 @@
         if (prefs.focusMode && hit) c.card?.classList.add("npt-dim");
         continue;
       }
-      const hot = !wl && gain >= PROFIT_HOT;
+      const hot = !wl && !block && gain >= PROFIT_HOT;
       c.el.classList.add("npt-deal-hl");
       if (wl) c.el.classList.add("npt-deal-wl");
       else if (hot) c.el.classList.add("npt-deal-hot");
@@ -875,11 +910,12 @@
       if (seen.has(c.el)) continue;
       seen.add(c.el);
       // 白名單一律優先，同層再依利潤排；未查到市價者排該層最後
-      deals.push({ c, hit, gain, wl, hot, hotPick, score: gain ?? -1e15 });
+      deals.push({ c, hit, gain, wl, hot, hotPick, block, score: gain ?? -1e15 });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
     suppressAlert = false;
-    deals.sort((x, y) => (y.wl - x.wl) || (y.score - x.score));
+    // 行情有疑慮的排在可信的後面，清單第一筆（Q 鍵）才會是可信的大貨
+    deals.sort((x, y) => (y.wl - x.wl) || (!!x.block - !!y.block) || (y.score - x.score));
     if (prefs.focusMode) deals.forEach((d, i) => { if (d.c.card) d.c.card.style.order = String(-1000 + i); });
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
@@ -915,11 +951,11 @@
       const q = encodeURIComponent(d.c.name);
       const priceLine = d.hit?.v != null
         ? `店 ${d.c.shopPrice.toLocaleString("en-US")} → 市 ${d.hit.v.toLocaleString("en-US")} <span class="gain">${d.gain >= 0 ? "+" : ""}${d.gain.toLocaleString("en-US")}</span>`
-        : `店 ${d.c.shopPrice.toLocaleString("en-US")} 市價查詢中…`;
+        : `店 ${d.c.shopPrice.toLocaleString("en-US")} ${d.hit ? "無行情" : "市價查詢中…"}`;
       row.innerHTML =
         `<div class="info"><div class="nmrow"><span class="nm"></span>${d.wl ? '<span class="wl-badge">白名單</span>' : d.hot ? '<span class="hot-badge">很可以買</span>' : ""}</div>` +
         `<div class="sub">${priceLine}</div>` +
-        `<div class="meta">${sale ? `<span class="npt-sale-txt ${d.hit.s}">${sale}</span>` : ""}` +
+        `<div class="meta">${d.block ? `<span class="npt-sale-txt hts">⚠ ${d.block}，不自動搶</span>` : ""}${sale ? `<span class="npt-sale-txt ${d.hit.s}">${sale}</span>` : ""}` +
         `<a href="https://itemdb.com.br/search?s=${q}" target="_blank" rel="noopener" title="在 itemdb 看行情和成交紀錄">🔗 查價</a>` +
         `<a href="/shops/wizard.phtml?string=${q}" target="_blank" rel="noopener" title="用商店精靈看玩家商店賣多少">🔗 商店精靈</a></div></div>` +
         `<button type="button" class="go">去買</button>`;
@@ -985,7 +1021,7 @@
       const h = cache[c.key];
       const he = hotEntry(c.name);
       if (he && now - he.t < HOT_TTL) continue; // 名單內且市價還新：不查價
-      if ((!h || h.s === undefined || now - h.t > CACHE_MS) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
+      if ((!h || h.s === undefined || now - Math.max(h.t, h.chk || 0) > CACHE_MS) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
     }
 
     paint(cells, cache);
@@ -1000,8 +1036,8 @@
       } else if (r.status === 429) {
         note("itemdb 暫時限制查詢次數（查太頻繁），等幾分鐘再重新整理。");
         dealsPanel(cells, cache, false);
-      } else if (r.status !== 200) {
-        note(`查行情失敗（狀態碼 ${r.status || "連不上"}）。可以先打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 看看是否正常。`);
+      } else if (r.status !== 200 || r.bad) {
+        note(`查行情失敗（${r.bad ? "回傳的不是行情資料" : "狀態碼 " + (r.status || "連不上")}）。可以先打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 看看是否正常。`);
         dealsPanel(cells, cache, false);
       } else {
         const items = itemsOf(r.json);
@@ -1010,6 +1046,8 @@
         for (const it of items) {
           const img = it.image?.id || (String(it.image?.url || it.image || "").match(/\/items\/([^/]+?)\.(gif|png|jpg)/i) || [])[1] || "";
           const val = { v: priceOf(it), r: it.rarity ?? null, s: it.saleStatus?.status ?? null, sp: it.saleStatus?.percent ?? null, t: now };
+          const f = flagsOf(it);
+          if (f.length) val.f = f;
           byKey.set(it.name + "|" + img, val);
           byName.set(it.name, [...(byName.get(it.name) || []), val]);
         }
@@ -1017,8 +1055,10 @@
           // 先用「品名＋圖片」精準對應；對不到時，只有同名商品的行情全部一致才採用，避免同名的其他商品把錯價寫進來
           const named = byName.get(c.name) || [];
           const sameName = named.length && named.every((x) => x.v === named[0].v) ? named[0] : null;
-          const got = byKey.get(c.key) || sameName;
-          cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], t: now } : { v: null, r: null, s: null, sp: null, t: now });
+          // 圖片對不上、只靠品名對到的：可以顯示，但不能自動搶
+          const got = byKey.get(c.key) || (sameName && { ...sameName, f: [...(sameName.f || []), "nameonly"] });
+          // 這次沒查到：保留舊價和舊價的時間，另記查過的時間（避免一直重查），不能當成新價
+          cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], chk: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
         paint(cells, cache);
@@ -1053,7 +1093,27 @@
   })();
 
   // ================= 補貨監視器 =================
-  const WATCH = IS_SHOP && /[?&]type=shop\b/.test(location.search);
+  const COORD_KEY = "npt-global-coord-v1";
+  const BLOCK_HOLD_MS = 10 * 60 * 1000; // 遇到驗證／限流／登出後，這段時間內新開的監視器也先停著等你
+  const readCoord = () => {
+    try { return JSON.parse(localStorage.getItem(COORD_KEY) || "{}") || {}; } catch { return {}; }
+  };
+  const writeCoord = (patch) => {
+    const next = Object.assign(readCoord(), patch);
+    try { localStorage.setItem(COORD_KEY, JSON.stringify(next)); } catch {}
+    return next;
+  };
+  const SHOP_OK = 'form[name="items_for_sale"], .soldOutMessage';
+  const looksLikeChallenge = (d) => /just a moment|attention required|verify you are/i.test(d.title) ||
+    !!d.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]');
+
+  const SHOP_URL = IS_SHOP && /[?&]type=shop\b/.test(location.search);
+  // 只有真的商店頁才啟動監視器；驗證頁、登入頁、錯誤頁一律不啟動、也不發任何請求
+  const WATCH = SHOP_URL && !!document.querySelector(SHOP_OK + ", .shop-item");
+  if (SHOP_URL && !WATCH) {
+    if (looksLikeChallenge(document)) writeCoord({ blockedAt: Date.now(), tabId: "page" });
+    note("這頁不是正常的商店頁（可能是驗證、登入或錯誤頁），補貨監視器沒有啟動。處理完後請重新整理。");
+  }
   if (WATCH) (function initWatcher() {
     const KEY_CFG = "srw-config-v4";
     const KEY_LOG = "srw-restock-log-v1";
@@ -1074,21 +1134,13 @@
     cfg.minSec = Math.max(2, +cfg.minSec || 4);
     cfg.maxSec = Math.max(cfg.minSec, +cfg.maxSec || 8);
     const saveCfg = () => jset(KEY_CFG, cfg);
-    let halted = false, haltTimer = null;
+    let halted = false;
     getAutoGrab = () => !!cfg.autoOpen;
 
     // ---------- 多分頁跨頁節流與狀態協調（BroadcastChannel + localStorage 樂觀鎖） ----------
-    const COORD_KEY = "npt-global-coord-v1";
     const TAB_ID = shopId + "-" + Math.random().toString(36).slice(2, 8);
     const GLOBAL_MIN_GAP_MS = 2800;
-    const readCoord = () => {
-      try { return JSON.parse(localStorage.getItem(COORD_KEY) || "{}") || {}; } catch { return {}; }
-    };
-    const writeCoord = (patch) => {
-      const next = Object.assign(readCoord(), patch);
-      try { localStorage.setItem(COORD_KEY, JSON.stringify(next)); } catch {}
-      return next;
-    };
+    const OTHER_TAB_BLOCKED = ["其他分頁遇到驗證或限流，本頁一起停", "停止：其他分頁遇到驗證／403／429／登出，全分頁停手"];
     let bc = null;
     try {
       bc = new BroadcastChannel("npt-shop-coord-v1");
@@ -1099,8 +1151,10 @@
           const waitSec = Math.ceil((msg.until - Date.now()) / 1000);
           addLog(`其他分頁觸發限流冷卻，本頁同步退避 ${waitSec} 秒`);
           schedule(msg.until - Date.now() + 300 + Math.floor(Math.random() * 700));
+        } else if (msg.type === "blocked" && !halted) {
+          haltWatch(...OTHER_TAB_BLOCKED);
         } else if (msg.type === "rsban" && !halted) {
-          haltWatch("其他分頁偵測到疑似 RS Ban，本頁同步停止", "停止：其他分頁抽查確認疑似 RS Ban，全分頁自動停手", true);
+          haltWatch("其他分頁偵測到疑似 RS Ban，本頁同步停止", "停止：其他分頁抽查確認疑似 RS Ban，全分頁自動停手", "疑似 RS Ban");
         }
       };
     } catch {}
@@ -1109,8 +1163,12 @@
       try {
         const data = JSON.parse(e.newValue);
         if (!data || data.tabId === TAB_ID) return;
+        if (data.blockedAt && Date.now() - data.blockedAt < BLOCK_HOLD_MS && !halted) {
+          haltWatch(...OTHER_TAB_BLOCKED);
+          return;
+        }
         if (data.rsBanAt && Date.now() - data.rsBanAt < 600000 && !halted) {
-          haltWatch("其他分頁偵測到疑似 RS Ban，本頁同步停止", "停止：其他分頁抽查確認疑似 RS Ban，全分頁自動停手", true);
+          haltWatch("其他分頁偵測到疑似 RS Ban，本頁同步停止", "停止：其他分頁抽查確認疑似 RS Ban，全分頁自動停手", "疑似 RS Ban");
           return;
         }
         if (data.cooldownUntil > Date.now() && !halted && cfg.running && !navigating) {
@@ -1386,42 +1444,65 @@
     setInterval(showSummary, 1000);
 
     // ---------- 命中處理 ----------
-    function autoConfirm() {
-      let clicked = false;
-      const triggerClick = async () => {
-        if (clicked) return;
-        clicked = true;
-        obs.disconnect();
-        clearTimeout(to);
+    const popupEl = () => document.getElementById("confirmPurchasePopup");
+    const popupShown = (p) => !!p && getComputedStyle(p).display !== "none";
+    // 視窗開著、網站驗證也完成了，才回傳可以按的 Yes 按鈕
+    function readyYesButton() {
+      const pop = popupEl();
+      if (pop && !popupShown(pop)) return null;
+      const btn = document.getElementById("confirm-link");
+      if (!btn || btn.disabled || btn.hasAttribute("disabled") || btn.getAttribute("aria-disabled") === "true" || btn.classList.contains("disabled")) return null;
+      // 視窗裡有驗證欄位而還沒拿到 token：就算按鈕亮了也不按。沒有這個欄位時照原本只看按鈕狀態
+      const tok = (pop || document.body).querySelector('input[name="cf-turnstile-response"]');
+      if (tok && !tok.value) return null;
+      return btn;
+    }
+    // 視窗裡寫的是別件商品就不能按（視窗沒寫品名時無從判斷，照舊）
+    function popupShowsOther(name) {
+      const text = popupEl()?.textContent || "";
+      const shown = [...document.querySelectorAll(".shop-item .item-img")]
+        .map((e) => (e.dataset.name || "").trim())
+        .filter((n) => n && text.includes(n))
+        .sort((a, b) => b.length - a.length)[0];
+      return !!shown && !!name && shown !== name;
+    }
+    // 一個購買視窗只有一個「待按 Yes」；視窗關掉、換商品、停手就取消
+    let confirmJob = null;
+    const stopAutoConfirm = () => { if (confirmJob) { confirmJob.stop(); confirmJob = null; } };
+    function autoConfirm(name) {
+      stopAutoConfirm();
+      let cancelled = false, waiting = false;
+      const stop = () => { cancelled = true; obs.disconnect(); clearTimeout(to); };
+      const check = async () => {
+        if (cancelled || waiting || !readyYesButton()) return;
+        waiting = true;
         await humanDelay(110, 240);
-        if (!cfg.autoYes) return;
-        const btn = document.getElementById("confirm-link");
-        if (btn && !btn.disabled) {
-          addLog("驗證已通過，自動按 Yes");
-          timing.yes = Date.now();
-          try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
-          btn.click();
-        }
-      };
-      const check = () => {
-        const btn = document.getElementById("confirm-link");
-        if (btn && !btn.disabled) { triggerClick(); return true; }
-        return false;
+        waiting = false;
+        // 等待的這段時間視窗可能已取消、換了商品或停手了：按之前全部重查
+        const btn = readyYesButton();
+        if (cancelled || halted || !cfg.autoYes || !btn || popupShowsOther(name)) return;
+        stop(); // 一個視窗只按一次
+        addLog("驗證已通過，自動按 Yes");
+        timing.yes = Date.now();
+        try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+        btn.click();
       };
       const obs = new MutationObserver(check);
       const to = setTimeout(() => {
-        obs.disconnect();
+        stop();
         setSt("驗證沒自動通過，請手動處理", "#c0392b");
         addLog("等驗證超過 60 秒，已放棄自動按 Yes");
       }, 60000);
-      if (check()) return;
-      const root = document.getElementById("confirmPurchasePopup") || document.body;
-      obs.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
+      confirmJob = { stop, check };
+      obs.observe(popupEl() || document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "class", "value"] });
+      check();
     }
+    // 你自己點了商品：先前那個視窗的自動確認作廢
+    document.addEventListener("pointerdown", (e) => { if (e.target.closest?.(".shop-item")) stopAutoConfirm(); }, true);
 
     let popupWatchStop = null;
     const stopPopupWatch = () => { if (popupWatchStop) { popupWatchStop(); popupWatchStop = null; } };
-    afterOpen = (_el, isAuto = false) => {
+    afterOpen = (el, isAuto = false) => {
       timing.open = Date.now();
       if (Date.now() - (timing.detect || 0) > 60000) delete timing.detect;
       delete timing.yes;
@@ -1430,19 +1511,23 @@
       usedLiveRefresh = false;
       cancelSchedule();
       refreshButtons();
-      setSt("已打開購買視窗：完成驗證後自動按 Yes", "#c0392b");
+      const willConfirm = cfg.autoYes && !halted;
+      setSt(willConfirm ? "已打開購買視窗：完成驗證後自動按 Yes" : "已打開購買視窗：請自己確認", "#c0392b");
       box.classList.add("min");
-      if (cfg.autoYes) autoConfirm();
+      stopAutoConfirm();
+      if (willConfirm) autoConfirm((el.dataset.name || el.closest(".shop-item")?.querySelector(".item-name")?.textContent || "").trim());
 
       stopPopupWatch();
       const t0 = Date.now();
-      let popupEverVisible = false;
+      let popupEverVisible = popupShown(popupEl()); // 點下去當下視窗通常就開了；沒記到的話，秒關會漏掉
       popupWatchStop = bgTimer.every(100, () => {
-        const pop = document.getElementById("confirmPurchasePopup");
-        const visible = !!(pop && getComputedStyle(pop).display !== "none");
+        const pop = popupEl();
+        const visible = popupShown(pop);
         if (visible) popupEverVisible = true;
+        else if (popupEverVisible) stopAutoConfirm(); // 視窗一關就作廢，不能留到下一個視窗
+        if (visible && confirmJob) confirmJob.check(); // 按鈕狀態若不是靠屬性改的，這裡補看
         const elapsed = Date.now() - t0;
-        if (isAuto && liveAtOpen && !popupEverVisible && elapsed >= 300) {
+        if (isAuto && liveAtOpen && !popupEverVisible && elapsed >= 300 && !halted) {
           stopPopupWatch();
           addLog("局部更新後點擊未跳出視窗，改為整頁重載");
           reloadFor(lastPendingKind || "profit", "局部更新點擊無效，改為整頁重載…");
@@ -1451,6 +1536,7 @@
         if (elapsed < 1500) return;
         if (!visible) {
           stopPopupWatch();
+          if (pop) stopAutoConfirm();
           // 購買視窗關了但沒離開頁面（取消、售罄、沒跳窗）：解除本輪搶貨旗標，並記下這件商品
           grabbed = false;
           if (isAuto && lastGrabName) failedGrab.add(norm(lastGrabName));
@@ -1459,7 +1545,8 @@
             navigating = false;
             refreshButtons();
             updateWatchStatus();
-            addLog("購買視窗已關閉，恢復盯貨");
+            if (halted) setSt("⛔ 仍在停手中（按「繼續盯貨」恢復）", "#c00");
+            else addLog("購買視窗已關閉，恢復盯貨");
             schedule(0);
           }
         }
@@ -1480,7 +1567,7 @@
     const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
 
     async function grab(el, name, why, priority = false) {
-      if (!cfg.autoOpen || !el || !el.isConnected) return;
+      if (halted || !cfg.autoOpen || !el || !el.isConnected) return;
       if (hourFull()) { capNotice(); return; }
       grabbed = true;
       setSt(`準備搶購：${name}…`, "#c0392b");
@@ -1503,10 +1590,11 @@
     }
 
     onDeals = (deals) => {
-      if (grabbed || navigating || !deals.length) return;
-      const avail = deals.filter((d) => !recentlyGrabbed(d.c.name) && !failedGrab.has(norm(d.c.name)));
+      if (halted || grabbed || navigating || !deals.length) return;
+      const trusted = deals.filter((d) => !d.block); // 行情有疑慮的只列在清單上
+      const avail = trusted.filter((d) => !recentlyGrabbed(d.c.name) && !failedGrab.has(norm(d.c.name)));
       if (!avail.length) {
-        if (!skipLogged) { skipLogged = true; addLog("達標商品剛搶過，這次不重複搶（按 Q 可手動搶）"); }
+        if (trusted.length && !skipLogged) { skipLogged = true; addLog("達標商品剛搶過，這次不重複搶（按 Q 可手動搶）"); }
         return;
       }
       const restock = pendingKind !== null;
@@ -1653,15 +1741,16 @@
               credentials: "include", cache: "no-store", signal: ac.signal,
             });
             const h = await r.text();
-            if (r.ok) {
-              const d = new DOMParser().parseFromString(h, "text/html");
-              const isShop = !!(d.querySelector('form[name="items_for_sale"]') || d.querySelector(".soldOutMessage"));
-              if (isShop) {
-                validChecks++;
-                const cnt = parseShop(d).length;
-                if (cnt > 0) { stockFound = true; break; }
-                emptyChecks++;
-              }
+            const d = new DOMParser().parseFromString(h, "text/html");
+            const kind = pageKind(r, h, d);
+            if (kind === "shop") {
+              validChecks++;
+              const cnt = parseShop(d).length;
+              if (cnt > 0) { stockFound = true; break; }
+              emptyChecks++;
+            } else if (kind !== "server" && kind !== "unknown") {
+              blockAll(kind, r.status);
+              return;
             }
           } catch {} finally {
             clearTimeout(t);
@@ -1682,7 +1771,7 @@
         haltWatch(
           "疑似觸發 RS Ban（抽查常駐商店皆空倉），已自動停止",
           "停止：連續空倉 45 分鐘且抽查其他常駐商店皆售罄，疑似 RS Ban",
-          true
+          "疑似 RS Ban"
         );
       } else {
         activeEmptyMs = Math.max(0, activeEmptyMs - 10 * 60000);
@@ -1713,39 +1802,45 @@
     const myUser = () => (document.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
     const userOf = (d) => (d.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
     let curUser = myUser();
-    function haltWatch(msg, logMsg, noAutoProbe = false) {
+    // 停手：取消排程，之後只有你按「繼續盯貨」才會恢復（不自己探測、不自己恢復）
+    function haltWatch(msg, logMsg, title = "盯貨停止") {
       const first = !halted;
       halted = true;
       cancelSchedule();
-      clearTimeout(haltTimer);
+      stopAutoConfirm();
       box.classList.add("halted");
-      setSt(
-        noAutoProbe
-          ? "⛔ " + msg + "（確認解封後請按「繼續盯貨」）"
-          : "⛔ " + msg + "（按「繼續盯貨」，或等 60 秒自動重試）",
-        "#c00"
-      );
+      setSt("⛔ " + msg + "（處理完後請按「繼續盯貨」）", "#c00");
       refreshButtons();
       if (first) {
         addLog(logMsg);
         alertTone(false);
-        flashTitle(noAutoProbe ? "疑似 RS Ban" : "盯貨停止");
-        desktopNotify(msg, noAutoProbe ? "Neopets 疑似 RS Ban" : "Neopets 盯貨停止");
+        flashTitle(title);
+        desktopNotify(msg, "Neopets " + title);
       }
-      if (noAutoProbe) return;
-      const probe = async () => {
-        if (!halted) return;
-        await poll(true);
-        if (halted) haltTimer = setTimeout(probe, 60000);
-      };
-      haltTimer = setTimeout(probe, 60000);
+    }
+    const PAGE_MSG = { challenge: "網站要求驗證", denied: "網站拒絕存取（403）", throttled: "網站限流（429）", login: "帳號似乎已登出，請重新登入", unknown: "抓到看不懂的頁面" };
+    // 抓回來的是什麼頁面：只有 "shop" 可以繼續自動操作
+    function pageKind(res, html, doc) {
+      if (res.headers.get("cf-mitigated") === "challenge") return "challenge";
+      if (res.status === 403) return "denied";
+      if (res.status === 429) return "throttled";
+      if (!res.ok) return "server";
+      if (doc.querySelector(SHOP_OK)) return "shop";
+      if (res.url.includes("login") || html.includes("login.phtml")) return "login";
+      return looksLikeChallenge(doc) ? "challenge" : "unknown";
+    }
+    // 驗證、403、429、登出是整個網站的事：通知其他分頁一起停
+    function blockAll(kind, status) {
+      writeCoord({ blockedAt: Date.now(), tabId: TAB_ID });
+      try { bc?.postMessage({ type: "blocked", tabId: TAB_ID }); } catch {}
+      haltWatch(PAGE_MSG[kind], `停止：${PAGE_MSG[kind]}（HTTP ${status}），全分頁停手`);
     }
     function resumeWatch(why) {
       if (!halted) return;
-      halted = false; clearTimeout(haltTimer);
+      halted = false;
       prev = null;
       resetEmptyStreak(false);
-      writeCoord({ rsBanAt: 0 });
+      writeCoord({ rsBanAt: 0, blockedAt: 0 });
       failStreak = 0; backoffMs = 0; deferMs = 0; resetRest();
       box.classList.remove("halted");
       addLog("恢復盯貨：" + why);
@@ -1753,33 +1848,32 @@
     }
     const BACKOFF_STEPS = [15000, 30000, 60000];
 
-    async function poll(force) {
-      if (polling || navigating || !cfg.running || (halted && !force)) return;
+    async function poll() {
+      if (polling || navigating || !cfg.running || halted) return;
       polling = true;
       let slotClaimed = false;
       const ac = new AbortController();
       const abortTimer = setTimeout(() => ac.abort(), 10000);
       try {
-        if (!force) {
-          const slot = await claimPollSlot();
-          if (!slot.ok) {
-            deferMs = slot.waitMs;
-            if (slot.reason === "cooldown") {
-              setSt(`其他分頁限流冷卻中，${Math.ceil(deferMs / 1000)} 秒後檢查`, "#e67e22");
-            }
-            return;
+        const slot = await claimPollSlot();
+        if (!slot.ok) {
+          deferMs = slot.waitMs;
+          if (slot.reason === "cooldown") {
+            setSt(`其他分頁限流冷卻中，${Math.ceil(deferMs / 1000)} 秒後檢查`, "#e67e22");
           }
+          return;
         }
         slotClaimed = true;
+        if (halted) { releasePollSlot(0); return; } // 排隊期間被叫停
         const res = await fetch(location.href, { credentials: "include", cache: "no-store", signal: ac.signal });
         const html = await res.text();
         try { sessionStorage.setItem(ALIVE_KEY, String(Date.now())); } catch {}
+        if (halted) { releasePollSlot(0); return; } // 抓取期間被叫停：這份結果不再拿來自動操作
 
-        if (res.ok && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
+        if (res.ok && !res.headers.get("cf-mitigated") && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
           releasePollSlot(0);
           slotClaimed = false;
           failStreak = 0;
-          if (halted) resumeWatch("商店頁已恢復正常");
           trackEmptyPoll();
           $(".last").textContent = "上次檢查 " + new Date().toLocaleTimeString("en-GB");
           updateWatchStatus();
@@ -1787,15 +1881,9 @@
         }
         const doc = new DOMParser().parseFromString(html, "text/html");
         const items = parseShop(doc);
-        const isShopPage = !!(doc.querySelector('form[name="items_for_sale"]') || doc.querySelector(".soldOutMessage"));
+        const kind = pageKind(res, html, doc);
 
-        if (!res.ok || !isShopPage) {
-          if (res.url.includes("login") || (res.ok && html.includes("login.phtml") && !isShopPage)) {
-            releasePollSlot(60000);
-            slotClaimed = false;
-            haltWatch("帳號似乎已登出，請重新登入", "停止：偵測到登入頁，請重新登入 Neopets");
-            return;
-          }
+        if (kind === "server") { // 5xx 之類的伺服器錯誤：退避重試幾次，再不行就停
           failStreak++;
           if (failStreak <= BACKOFF_STEPS.length) {
             backoffMs = BACKOFF_STEPS[failStreak - 1];
@@ -1803,12 +1891,19 @@
             slotClaimed = false;
             const sec = backoffMs / 1000;
             setSt(`異常（HTTP ${res.status}），${sec} 秒後重試（${failStreak}/${BACKOFF_STEPS.length}）`, "#e67e22");
-            addLog(`非商店頁或限流（HTTP ${res.status}），退避 ${sec} 秒`);
+            addLog(`伺服器錯誤（HTTP ${res.status}），退避 ${sec} 秒`);
             return;
           }
           releasePollSlot(60000);
           slotClaimed = false;
-          haltWatch("連續異常（限流或驗證？）HTTP " + res.status, "停止：連續 3 次退避仍失敗，請手動打開商店頁檢查");
+          haltWatch("連續異常 HTTP " + res.status, "停止：連續 3 次退避仍失敗，請手動打開商店頁檢查");
+          return;
+        }
+        if (kind !== "shop") { // 驗證／403／429／登入／看不懂的頁面：一次就停
+          releasePollSlot(60000);
+          slotClaimed = false;
+          if (kind === "unknown") haltWatch(PAGE_MSG.unknown, `停止：抓到看不懂的頁面（HTTP ${res.status}），請打開商店頁檢查`);
+          else blockAll(kind, res.status);
           return;
         }
 
@@ -1825,7 +1920,6 @@
           curUser = u; prev = null; lastRestockAt = 0; resetEmptyStreak(false); resetRest();
           alertTone(false); flashTitle("帳號已切換");
         } else if (u && !curUser) curUser = u;
-        if (halted) resumeWatch("商店頁已恢復正常");
         const cur = new Map(items.map((i) => [norm(i.name), i]));
         if (prev === null) {
           const have = items.filter((i) => wlSet.has(norm(i.name)) && i.stock > 0);
@@ -1949,7 +2043,9 @@
       try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k: "profit" })); } catch {}
       location.reload();
     });
-    schedule(0);
+    // 剛遇過驗證／限流／登出：新開的監視器先停著，等你確認
+    if (Date.now() - (readCoord().blockedAt || 0) < BLOCK_HOLD_MS) haltWatch("剛遇到過驗證或限流", "停止：10 分鐘內遇到過驗證／403／429／登出，確認後按「繼續盯貨」");
+    else schedule(0);
     if (lastDeals.length) onDeals(lastDeals);
   })();
 })();
