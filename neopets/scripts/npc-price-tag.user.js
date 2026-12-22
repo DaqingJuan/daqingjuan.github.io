@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.9.0
+// @version      6.9.1
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,6 +24,8 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.9.1：
+//   - 搶貨清單底下的橘色警語拿掉，面板變矮；商品標籤滑鼠停上去的提示裡仍保留「市價是參考價」的提醒。其他邏輯沒動（搶貨順序維持 6.9.0 的白名單優先）。
 // v6.9.0：
 //   - 行情有疑慮（快取過舊、itemdb 標灌水／半年沒更新／待確認、只對到同名商品）時只列出、不自動搶，也不交給議價腳本當市價；白名單照舊。
 //   - itemdb 回的不是行情資料時當成查詢失敗；價格 0 顯示「無行情」。
@@ -683,7 +685,6 @@
     .npt-deals .gain { color: #1f9d55; font-weight: 700; }
     .npt-deals .go { flex: none; border: 0; border-radius: 6px; padding: 5px 9px; background: #1f9d55; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
     .npt-deals .go:hover { background: #17824a; }
-    .npt-deals .disc { margin-top: 6px; padding: 5px 7px; border-radius: 6px; background: #fff4d6; color: #7a4b00; font-size: 11.5px; line-height: 1.4; }
   `;
   document.head.appendChild(css);
 
@@ -828,9 +829,7 @@
       `<button type="button" class="wlbtn"></button></div>` +
       `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 250000"></textarea><button type="button">儲存白名單</button></div>` +
       `<div class="hk" hidden>⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` +
-      `<div class="rows-wrap"></div>` +
-      `<div class="disc"></div>`;
-    box.querySelector(".disc").textContent = WARN;
+      `<div class="rows-wrap"></div>`;
     box.querySelector("h4 button.cls").onclick = () => box.remove();
     box.querySelector("h4 button.stopbtn").onclick = () => { if (setAutoGrab) setAutoGrab(!getAutoGrab()); };
     box.querySelectorAll("input[data-pref]").forEach((inp) => {
