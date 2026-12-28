@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.9.1
+// @version      6.9.2
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,6 +24,8 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
+// v6.9.2：
+//   - 搶貨清單可以「收起」：縮成最左下角的小標籤（顯示件數，停止搶貨時加 ⛔），點一下展開；收起狀態會記住，補貨重載後維持收起。只藏畫面，盯貨、查價、提醒、自動搶、Q 鍵照常執行。
 // v6.9.1：
 //   - 搶貨清單底下的橘色警語拿掉，面板變矮；商品標籤滑鼠停上去的提示裡仍保留「市價是參考價」的提醒。其他邏輯沒動（搶貨順序維持 6.9.0 的白名單優先）。
 // v6.9.0：
@@ -87,6 +89,7 @@
   const PREF_KEY = "npt-prefs-v3";
   const WL_KEY = "npt-whitelist-v4";
   const HOT_KEY = "npt-hot-v1";
+  const MIN_KEY = "npt-deals-min-v1";   // 搶貨清單是否收起（獨立存，不會蓋到其他分頁改的模式設定）
   const HOT_MIN_GAIN = 100000;          // 高價名單門檻：市價 − 店價 ≥ 10 萬
   const HOT_TTL = 12 * 60 * 60 * 1000;  // 名單內市價 12 小時內不重查
   const IS_SHOP = /\/objects\.phtml/.test(location.pathname);
@@ -685,6 +688,13 @@
     .npt-deals .gain { color: #1f9d55; font-weight: 700; }
     .npt-deals .go { flex: none; border: 0; border-radius: 6px; padding: 5px 9px; background: #1f9d55; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
     .npt-deals .go:hover { background: #17824a; }
+    .npt-deals h4 .hbtns { flex: none; }
+    .npt-deals h4 .minbtn { border: 1px solid #1f9d55; background: #fff; color: #17824a; border-radius: 5px; padding: 1px 6px; font: 700 11px sans-serif; cursor: pointer; white-space: nowrap; }
+    .npt-deals .mini { display: none; border: 0; background: none; color: #17824a; padding: 4px 10px; font: 700 12px/1.4 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; cursor: pointer; white-space: nowrap; }
+    .npt-deals .mini.stopped { color: #c0392b; }
+    .npt-deals.min { left: 0; bottom: 0; width: auto; padding: 0; border-width: 2px 2px 0 0; border-radius: 0 8px 0 0; overflow: hidden; }
+    .npt-deals.min > * { display: none !important; }
+    .npt-deals.min > .mini { display: block !important; }
   `;
   document.head.appendChild(css);
 
@@ -758,6 +768,7 @@
   // ---------- NPC 商店：搶貨清單（局部 DOM 更新） ----------
   let topEl = null;
   let wlOpen = false;
+  let dealsMin = (() => { try { return JSON.parse(GM_getValue(MIN_KEY, "false")) === true; } catch { return false; } })();
   let lastDeals = [];
   let lastCells = null, lastCache = null;
   let onDeals = null;
@@ -815,8 +826,9 @@
     const box = document.createElement("div");
     box.className = "npt-deals";
     box.innerHTML =
+      `<button type="button" class="mini" title="展開搶貨清單"></button>` +
       `<h4><span class="title"></span>` +
-      `<span class="hbtns"><button type="button" class="stopbtn" title="與右下角補貨監視器同步：停止自動打開購買視窗"></button><button type="button" class="cls" aria-label="關閉">✕</button></span></h4>` +
+      `<span class="hbtns"><button type="button" class="stopbtn" title="與右下角補貨監視器同步：停止自動打開購買視窗"></button><button type="button" class="minbtn" title="縮到最左下角，其他功能照常執行">收起</button><button type="button" class="cls" aria-label="關閉">✕</button></span></h4>` +
       `<div class="stop-notice" hidden>⛔ 自動搶貨已停止（補貨仍會提醒，按 Q 或「去買」可手動搶）</div>` +
       `<div class="toggles modes">` +
       [["wl", "白名單"], ["50k", "利潤 5 萬以上"], ["10k", "利潤 1 萬以上"], ["manual", "手動（按 Q 才搶）"]]
@@ -830,6 +842,15 @@
       `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 250000"></textarea><button type="button">儲存白名單</button></div>` +
       `<div class="hk" hidden>⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` +
       `<div class="rows-wrap"></div>`;
+    // 收起只切換樣式：面板和清單都還在、照常更新，不影響盯貨與搶貨
+    const setMin = (v) => {
+      dealsMin = v;
+      box.classList.toggle("min", v);
+      try { GM_setValue(MIN_KEY, JSON.stringify(v)); } catch {}
+    };
+    box.classList.toggle("min", dealsMin);
+    box.querySelector(".minbtn").onclick = () => setMin(true);
+    box.querySelector(".mini").onclick = () => setMin(false);
     box.querySelector("h4 button.cls").onclick = () => box.remove();
     box.querySelector("h4 button.stopbtn").onclick = () => { if (setAutoGrab) setAutoGrab(!getAutoGrab()); };
     box.querySelectorAll("input[data-pref]").forEach((inp) => {
@@ -932,6 +953,9 @@
     box.querySelector(".title").textContent = deals.length
       ? `搶貨清單：${deals.length} 件`
       : prefs.mode === "wl" ? "目前沒有白名單商品" : `目前沒有利潤 ≥ ${zh(MODE_MIN[prefs.mode] ?? PROFIT_GOOD)} 的商品`;
+    const mini = box.querySelector(".mini");
+    mini.textContent = `▲ 搶貨清單 ${deals.length}${autoOn ? "" : " ⛔"}`;
+    mini.classList.toggle("stopped", !autoOn);
     const stopBtn = box.querySelector(".stopbtn");
     stopBtn.textContent = autoOn ? "停止搶貨" : "恢復搶貨";
     stopBtn.classList.toggle("stopped", !autoOn);
