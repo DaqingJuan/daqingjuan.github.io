@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Haggle Price Prefill
 // @namespace    neopets-haggle-prefill
-// @version      1.20
+// @version      1.22
 // @description  NPC shop haggle page: prefill the offer box with the shopkeeper's full asking price (no haggling); press Q (or Enter) to click the page's own submit button, or let it click Haggle for you once the offer box has a number. Never clicks while the page shows any captcha.
 // @match        https://www.neopets.com/haggle.phtml*
 // @grant        none
@@ -10,26 +10,15 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/haggle-prefill.user.js
 // ==/UserScript==
 //
+// v1.22：
+//   - 結果頁改看整頁看得到的文字（不含頁首／導覽／頁尾）：認得出是成交或售罄才自動回商店；背包滿、NP 不足、認不出的頁面一律停在原頁。
+//   - 戰報不再被下一件蓋掉：只沿用「同一件、還沒出結果」的紀錄。
+// v1.21：
+//   - 串接共用搶貨戰報（localStorage 鍵 npt-battle-log-v1，保留最近 20 筆）：寫入議價頁就緒時間、自動／手動送出時間、攔截或卡驗證原因，以及結果頁分類（成交／SOLD OUT／NP 不足／背包已滿）與回傳原文；寫入避開送出點擊前路徑。
 // v1.20：
 //   - 驗證頁不自動回商店，並讓補貨監視器停手；認不出的結果頁停在原頁，給「回商店」按鈕。
 //   - 商店提示要圖檔名完全相同才採用（apple 不再對上 apple_pie）。
 //   - 只有頁面上讀到開價、出價欄沒被改過、且有商品圖可核對時才自動送出；讀不到開價只預填。
-// v1.19：
-//   - 議價送出後（成交、SOLD OUT 或其他結果頁）只要沒有出價欄，一律回商店繼續搶；不再因頁面上其他文字框而誤判為還在議價。
-// v1.18：
-//   - 讀價優先用商店原價：點商品時記下的店價若出現在頁面上（店主說的價格），直接採用；修正店主話裡的數字沒有 NP 單位而讀不到、改抓到其他大數字（如 220 萬）的問題。
-// v1.17：
-//   - 畫面簡化：不再顯示「← 原價 → 出價（原價／市價）」，只留必要提示（按 Q 送出、驗證、異常、未自動送出）。
-// v1.16：
-//   - 修正餘額子節點繞過漏洞：改採離線複製 + 區塊斷行過濾，徹底排除頁面上任何巢狀標籤內的 NP 餘額。
-//   - 調整讀價優先序：優先匹配店主對話句型，其次店主頭像區、表單附近，降低誤抓雜訊機率。
-//   - 新增「商店原價防呆」（0.5x ~ 1.35x）與送出前終檢；白名單無市價時改由商店原價防呆授權自動送出。
-// v1.15：
-//   - 修正：頁面上的餘額（You have … on hand）被當成店主開價，會把自己的 NP 餘額（例如 2,000 萬）填進出價並自動送出。現在讀價時排除餘額行。
-//   - 自動送出需要市價比對：沒有市價時只填入，不自動送出，提示自己按。
-// v1.14：
-//   - 併入磁碟版 v1.11 的讀價備援：前面的讀法都讀不到時，再依「店主說話」關鍵字與店主頭像附近的文字找開價。
-//   - 其餘行為與 v1.13 相同。
 
 (function () {
   'use strict';
@@ -37,6 +26,48 @@
   const HIGH_PRICE_RATIO = 1.5;      // 開價高於市價超過 1.5 倍時視為異常並攔截
   const SHOP_PRICE_MAX_RATIO = 1.35; // 開價高於商店原價超過 1.35 倍時攔截
   const SHOP_PRICE_MIN_RATIO = 0.5;  // 開價低於商店原價 0.5 倍時攔截（防抓到無關小數字）
+
+  // ---------- 戰報共用讀寫（與 NPC 商店行情標籤 v6.9.4 同步） ----------
+  const BATTLE_KEY = 'npt-battle-log-v1';
+  const BATTLE_MAX = 20;
+  function getTiming() {
+    try { return JSON.parse(sessionStorage.getItem('npt-timing') || 'null'); } catch (e) { return null; }
+  }
+  function saveTiming(t) {
+    try { sessionStorage.setItem('npt-timing', JSON.stringify(t)); } catch (e) {}
+  }
+  function upsertBattle(id, patch) {
+    if (!id) return;
+    try {
+      const raw = JSON.parse(localStorage.getItem(BATTLE_KEY) || '[]');
+      const list = Array.isArray(raw) ? raw : [];
+      const idx = list.findIndex(x => x && x.id === id);
+      if (idx >= 0) {
+        Object.assign(list[idx], patch);
+      } else {
+        list.unshift(Object.assign({ id, at: Date.now() }, patch));
+        if (list.length > BATTLE_MAX) list.length = BATTLE_MAX;
+      }
+      localStorage.setItem(BATTLE_KEY, JSON.stringify(list));
+    } catch (e) {}
+  }
+  function ensureTiming(hintData) {
+    let t = getTiming();
+    // 只沿用「同一件、還沒出結果」的紀錄，否則手動買下一件會把上一筆蓋掉
+    const sameItem = !t?.name || !hintData?.name || t.name === hintData.name;
+    const fresh = t && t.id && !t.resultAt && sameItem && Date.now() - (t.open || t.yes || t.ready || 0) < 180000;
+    if (fresh) return t;
+    const now = Date.now();
+    t = {
+      id: 'h-' + now + '-' + Math.random().toString(36).slice(2, 6),
+      name: hintData?.name || '',
+      wl: !!hintData?.isWl,
+      auto: false,
+      open: hintData?.t || null,
+    };
+    saveTiming(t);
+    return t;
+  }
 
   function findInput() {
     return document.querySelector('input[name="current_offer"]') ||
@@ -55,7 +86,6 @@
   const INLINE_BALANCE = /you\s+have\s+[\d,]+\s*(?:neopoints|np)\s*(?:on\s+hand)?/gi;
   const KEEPER_SPEECH = /shopkeeper|says|want at least|not take less than|won't take less than|go lower than|asking|for this|for it|less than/i;
 
-  // 離線複製節點並按區塊斷行，將內層 <b>/<span> 餘額與整句餘額行一併清除
   function cleanLinesOf(root) {
     if (!root || (root.closest && root.closest(EXCLUDE_SEL))) return [];
     const clone = root.cloneNode(true);
@@ -79,7 +109,6 @@
     return out;
   }
 
-  // 優先一：直接從主內容區的乾淨行中，由下往上找含「店主說話」關鍵字的開價
   function findAskingPriceByKeyword() {
     const mainRoot = document.querySelector('#content, .content, #main, main') || document.body;
     const lines = cleanLinesOf(mainRoot);
@@ -91,7 +120,6 @@
     return null;
   }
 
-  // 優先二：店主頭像附近的對話文字
   function findAskingPriceByKeeper() {
     const keeperImg = document.querySelector('img[src*="shopkeepers"], img[src*="/shops/"]');
     if (!keeperImg) return null;
@@ -104,8 +132,6 @@
     return null;
   }
 
-  // 商店原價優先：點商品時記下的店價（hint.price）若出現在頁面上（店主說的價格），就直接用它，不再靠猜數字。
-  // 看整頁但排除頁首頁尾與餘額行：NP 餘額剛好等於原價不能算
   function hintPriceOnPage(hintData) {
     if (!hintData || !hintData.price) return null;
     const nums = cleanLinesOf(document.body).join(' ').match(/\d[\d,]*/g) || [];
@@ -119,7 +145,6 @@
     const kp = findAskingPriceByKeeper();
     if (kp) return kp;
 
-    // 優先三：退回出價表單附近（取最接近輸入框的最後一個 NP 數字）
     let cur = (input && input.form) || input;
     for (let depth = 0; depth < 4 && cur && cur.parentElement; depth++) {
       cur = cur.parentElement;
@@ -128,7 +153,6 @@
       if (nums.length) return nums[nums.length - 1];
     }
 
-    // 優先四：主內容區最後備援（仍會受下方原價／市價雙重防呆保護）
     const mainRoot = document.querySelector('#content, .content, #main, main') || document.body;
     const mainNums = npNumbersIn(mainRoot);
     if (mainNums.length) return mainNums[0];
@@ -136,7 +160,6 @@
     return null;
   }
 
-  // 雙重防呆校驗：商店原價（0.5x ~ 1.35x）＋市價（<= 1.5x）
   function validateOffer(val, shopPrice, marketPrice) {
     if (!val || val <= 0) return { ok: false, reason: '⛔ 出價數字無效，已攔截' };
     if (shopPrice > 0) {
@@ -163,7 +186,6 @@
   }
 
   const HAGGLE_HINT_KEY = 'npt-haggle-hint';
-  // 頁面上實際出現的商品圖檔名（整個檔名比對：apple 不能對上 apple_pie）
   function pageItemImages() {
     const html = document.body ? document.body.innerHTML : '';
     return new Set([...html.matchAll(/\/items\/([^/"')?]+?)\.(?:gif|png|jpg)/gi)].map(m => m[1]));
@@ -173,9 +195,7 @@
       const raw = JSON.parse(sessionStorage.getItem(HAGGLE_HINT_KEY) || 'null');
       if (!raw || !raw.price || Date.now() - raw.t > 120000) return null;
       const imgs = pageItemImages();
-      // 頁面有商品圖：檔名必須完全相同，不是同一件就整包不用
       if (raw.img && imgs.size) return imgs.has(raw.img) ? { ...raw, strong: true } : null;
-      // 沒有圖可核對、只對到品名：可以拿來預填和防呆，但不能拿來自動送出
       if (raw.name && (document.body?.innerText || '').toLowerCase().includes(raw.name.toLowerCase())) return { ...raw, strong: false };
     } catch (e) {}
     return null;
@@ -249,6 +269,17 @@
   }
 
   let target = null, submitted = false, submitting = false, lockedHighPrice = false;
+  let battleId = null;
+
+  function recordManualSubmit() {
+    const t = getTiming();
+    if (!t || !t.id || t.submit) return;
+    const now = Date.now();
+    t.submit = now;
+    t.submitAuto = false;
+    saveTiming(t);
+    upsertBattle(t.id, { submit: now, submitAuto: false, outcome: '手動送出→等結果' });
+  }
 
   document.addEventListener('keydown', (e) => {
     if (!HOTKEY || !target || submitted || lockedHighPrice) return;
@@ -260,11 +291,21 @@
     if (!btn) return;
     submitted = true;
     btn.click();
+    recordManualSubmit();
+  }, true);
+
+  // 補記手動按送出、Enter 或點寵物驗證圖送出的時間
+  document.addEventListener('submit', () => {
+    if (!submitted) { submitted = true; recordManualSubmit(); }
+  }, true);
+  document.addEventListener('click', (e) => {
+    if (submitted) return;
+    const hit = e.target.closest?.('form input[type="image"], form button[type="submit"], form input[type="submit"]');
+    if (hit) recordManualSubmit();
   }, true);
 
   function timingBadge(label, extra) {
-    let t = null;
-    try { t = JSON.parse(sessionStorage.getItem('npt-timing') || 'null'); } catch (e) {}
+    const t = getTiming();
     if (!t || !t.open || !t.yes || Date.now() - t.yes > 120000) return;
     const now = Date.now();
     const f = (a, b) => (a && b ? ((b - a) / 1000).toFixed(2) + 's' : '–');
@@ -286,27 +327,48 @@
       (document.body || document.documentElement).appendChild(el);
     }
     el.textContent = txt;
-    try { t.ready = t.ready || now; sessionStorage.setItem('npt-timing', JSON.stringify(t)); } catch (e) {}
+    t.ready = t.ready || now;
+    saveTiming(t);
   }
+
+  // 結果頁看得到的文字，一個區塊一行；不含頁首／導覽／頁尾，也不含隱藏的元素
+  function resultLines() {
+    if (!document.body) return [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const lines = [];
+    let lastBlock = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const el = node.parentElement;
+      const text = node.textContent.replace(/\s+/g, ' ').trim();
+      if (!text || !el || el.closest(EXCLUDE_SEL)) continue;
+      if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) continue;
+      const block = el.closest('p, div, td, th, li, center, h1, h2, h3, h4, form, body');
+      if (block === lastBlock) lines[lines.length - 1] += ' ' + text;
+      else lines.push(text);
+      lastBlock = block;
+    }
+    return lines;
+  }
+
+  // 只有這些字樣代表「這次交易結束、可以回商店」
+  const DONE_TEXT = /accept(?:s|ed)? your offer|i accept|added to your inventory|sold out/i;
+  const POOR_TEXT = /not enough neopoints|can'?t afford|cannot afford|(?:do not|don'?t) have enough (?:neopoints|np)/i;
+  const FULL_TEXT = /carrying too many|inventory is full|(?:can ?not|can'?t) carry|50 items/i;
 
   function resultRawLine() {
-    const lines = (document.body ? document.body.innerText : '').split('\n').map(x => x.trim()).filter(Boolean);
-    return lines.find(x => /thank|sold out|cannot|can't|won't|sorry|unable|verify|accept|offer|not enough|afford|carrying|50 items/i.test(x) && x.length < 220) || '';
+    return resultLines().find(x => /thank|sold out|cannot|can't|won't|sorry|unable|verify|accept|offer|not enough|have enough|afford|carrying|50 items/i.test(x) && x.length < 220) || '';
   }
 
-  // 整頁的攔截／驗證頁（不是正常的結果頁）
   function challengePage() {
     if (/just a moment|attention required|verify you are/i.test(document.title)) return true;
     if (document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running')) return true;
     return /verify (?:that )?you(?:'re| are)(?: a)? human|checking your browser|unusual traffic/i.test(document.body?.innerText || '');
   }
-  // 頁面上還有沒完成的驗證（已經拿到 token 的 Turnstile 不算）
   function verificationPending() {
     if (challengePage() || document.querySelector('input[type="image"][src*="captcha"], img[src*="captcha"]')) return true;
     const tok = document.querySelector('input[name="cf-turnstile-response"]');
     return tok ? !tok.value : !!document.querySelector('.cf-turnstile, [id*="turnstile"]:not(script), iframe[src*="challenges.cloudflare.com"]');
   }
-  // 通知各分頁的補貨監視器一起停手
   function markBlocked() {
     try {
       const c = JSON.parse(localStorage.getItem('npt-global-coord-v1') || '{}') || {};
@@ -315,8 +377,24 @@
       localStorage.setItem('npt-global-coord-v1', JSON.stringify(c));
     } catch (e) {}
   }
-  // 認得出是成交／售罄／拒絕的結果頁（或有回這間店的連結）才自動回商店
-  const RESULT_TEXT = /accept(?:s|ed)? your offer|i accept|added to your inventory|sold out|not enough neopoints|can'?t afford|cannot afford|(?:can ?not|can'?t) carry|carrying too many|inventory is full|50 items/i;
+  function recordBattleResult() {
+    const t = getTiming();
+    if (!t || !t.id || t.resultAt) return;
+    if (Date.now() - (t.open || t.yes || t.ready || 0) > 180000) return;
+    const now = Date.now();
+    const rawRes = resultRawLine();
+    const bodyTxt = resultLines().join(' ');
+    let outcome = '⚠ 其他結果';
+    if (challengePage()) outcome = '⛔ 遇到驗證頁';
+    else if (/accept(?:s|ed)? your offer|i accept|added to your inventory/i.test(bodyTxt)) outcome = '✅ 成交';
+    else if (/sold out/i.test(bodyTxt)) outcome = '❌ SOLD OUT';
+    else if (POOR_TEXT.test(bodyTxt)) outcome = '⛔ NP 不足';
+    else if (FULL_TEXT.test(bodyTxt)) outcome = '⛔ 背包已滿';
+    else if (/not take less|won'?t take less|go lower/i.test(bodyTxt)) outcome = '⚠ 店主拒價';
+    t.resultAt = now;
+    saveTiming(t);
+    upsertBattle(t.id, { resultAt: now, outcome, raw: rawRes || '' });
+  }
 
   function topBar(text, color) {
     const bar = document.createElement('div');
@@ -353,11 +431,8 @@
       return true;
     }
 
-    const isFullOrPoor =
-      /carrying too many items|you can't carry any more|inventory is full|50 items/i.test(rawRes) ||
-      /not enough neopoints|can't afford|cannot afford/i.test(rawRes);
-
-    if (isFullOrPoor) {
+    const pageText = resultLines().join(' ');
+    if (FULL_TEXT.test(pageText) || POOR_TEXT.test(pageText)) {
       try { sessionStorage.removeItem('npt-last-grab'); } catch (e) {}
       topBar('⛔ 背包已滿或 NP 不足，已停止自動回商店（請先清理背包或補錢）', '#c0392b');
       return true;
@@ -368,8 +443,8 @@
       .filter(a => /type=shop/.test(a.href) && (!id || new RegExp('obj_type=' + id + '(&|$)').test(a.href)));
     const link = links.find(a => a.querySelector('img')) || links[0] || null;
 
-    // 看整頁（已排除頁首頁尾與餘額行）：版面上可能有好幾個 .content，只挑第一個會漏
-    if (!link && !RESULT_TEXT.test(cleanLinesOf(document.body).join('\n'))) {
+    // 認不出的頁面一律停住，就算上面有回商店的連結
+    if (!DONE_TEXT.test(pageText)) {
       if (verificationPending()) { markBlocked(); topBar(VERIFY_STOP, '#c0392b'); return true; }
       const stop = topBar('⚠ 認不出這是成交或售罄頁，沒有自動回商店', '#b8790f');
       addButton(stop, '回商店', () => { location.href = shop; });
@@ -379,7 +454,6 @@
 
     const bar = topBar(`🔙 ${(waitMs / 1000).toFixed(1)} 秒後回商店繼續搶 `, '#1f9d55');
     const timer = setTimeout(() => {
-      // 倒數結束時驗證還沒完成就不回去
       if (verificationPending()) {
         if (challengePage()) markBlocked();
         bar.remove();
@@ -408,12 +482,11 @@
   let tries = 0;
   (function start() {
     const input = findInput();
-    // 沒有出價欄＝議價已送出（成交、SOLD OUT 或其他結果頁）：稍等頁面載完，就直接回商店繼續搶
-    // 只看出價欄本身，不再因為頁面上別的文字框（例如網站搜尋）而誤判成還在議價
     const hasOffer = !!document.querySelector('input[name="current_offer"]');
     if (!hasOffer) {
       if (tries++ < 3) { setTimeout(start, 200); return; }
-      if (challengePage()) markBlocked(); // 不管是不是在自動搶，遇到驗證頁都讓監視器停手
+      if (challengePage()) markBlocked();
+      recordBattleResult();
       returnToShopIfGrabbing();
       return;
     }
@@ -429,10 +502,17 @@
     const shopPrice = hintData?.price || null;
     const marketPrice = hintData?.market || null;
     const isWl = !!hintData?.isWl;
+    const readyAt = Date.now();
+    const t = ensureTiming(hintData);
+    battleId = t.id;
+    t.ready = t.ready || readyAt;
+    if (!t.name && hintData?.name) t.name = hintData.name;
+    saveTiming(t);
 
     if (!price && !prefilled) {
       target = input;
       badge(input, null, 0, '讀不到店主開價，請自己填價再送出（自動送出已略過）\n頁面上寫的：' + pageClues(input), marketPrice, true, shopPrice);
+      setTimeout(() => upsertBattle(battleId, { name: t.name, wl: !!(t.wl || isWl), ready: readyAt, outcome: '⚠ 讀不到店主開價' }), 0);
       return;
     }
 
@@ -442,6 +522,7 @@
       target = input;
       lockedHighPrice = true;
       badge(input, price, 0, check.reason, marketPrice, true, shopPrice);
+      setTimeout(() => upsertBattle(battleId, { name: t.name, wl: !!(t.wl || isWl), ready: readyAt, outcome: '⛔ 異常開價已攔截', raw: check.reason }), 0);
       return;
     }
 
@@ -457,7 +538,6 @@
     let offer = prefilled;
     if (!offer && price) { offer = price; setValue(input, offer); }
 
-    // 自動送出授權：出價＝頁面上讀到的開價、商品沒認錯，再加上市價比對（或白名單＋商店原價）
     const canAutoSubmit = Boolean(domPrice && offer === domPrice && hintData?.strong !== false && (marketPrice || (isWl && shopPrice)));
     const whyNot = !domPrice ? '頁面上讀不到開價'
       : offer !== domPrice ? '出價欄的數字和讀到的開價不同'
@@ -472,6 +552,16 @@
     (cap || btn || input).scrollIntoView({ behavior: 'instant', block: 'center' });
     if (!cap) { try { input.focus({ preventScroll: true }); input.select && input.select(); } catch (err) {} }
 
+    const initOutcome = cap ? '⚠ 等手動點寵物驗證'
+      : (!canAutoSubmit && autoOn()) ? `⚠ 未自動送出(${whyNot})`
+      : autoOn() ? '議價頁就緒→準備自動送出' : '議價頁就緒→等手動送出';
+    setTimeout(() => upsertBattle(battleId, {
+      name: t.name || hintData?.name || '(議價頁)',
+      wl: !!(t.wl || isWl),
+      ready: readyAt,
+      outcome: initOutcome,
+    }), 0);
+
     if (autoOn() && !submitted && canAutoSubmit) autoSubmit(input, price, offer, shopPrice, marketPrice);
   })();
 
@@ -483,11 +573,20 @@
       if (!autoOn()) { clearInterval(iv); return; }
       const v = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
       if (v <= 0) { clearInterval(iv); say('出價欄是空的，不自動送出，請自己填'); return; }
-      if (petCaptcha(input)) { clearInterval(iv); say('這頁有驗證圖，請自己完成驗證再送出'); return; }
+      if (petCaptcha(input)) {
+        clearInterval(iv);
+        say('這頁有驗證圖，請自己完成驗證再送出');
+        upsertBattle(battleId, { outcome: '⚠ 等手動點寵物驗證' });
+        return;
+      }
       const b = findSubmit(input);
       if (b && !isTurnstilePending()) {
         clearInterval(iv);
-        if (!autoQuotaOk()) { say('這件商品已自動議價太多次（或全部合計過多），改由你自己送出'); return; }
+        if (!autoQuotaOk()) {
+          say('這件商品已自動議價太多次（或全部合計過多），改由你自己送出');
+          upsertBattle(battleId, { outcome: '⚠ 自動議價次數達上限' });
+          return;
+        }
         submitting = true;
         const jitter = 120 + Math.floor(Math.random() * 140);
         setTimeout(() => {
@@ -495,30 +594,43 @@
             submitting = false;
             return;
           }
-          // 送出前最後一次防呆複檢，確保輸入框內數字絕不異常
           const liveVal = parseInt(String(input.value).replace(/,/g, ''), 10) || 0;
           const liveCheck = validateOffer(liveVal, shopPrice, marketPrice);
           if (!liveCheck.ok) {
             lockedHighPrice = true;
             submitting = false;
             say(liveCheck.reason, true);
+            upsertBattle(battleId, { outcome: '⛔ 送前防呆攔截', raw: liveCheck.reason });
             return;
           }
-          if (liveVal !== offer) { submitting = false; say('出價欄的數字被改過，不自動送出，請自己確認', true); return; }
+          if (liveVal !== offer) {
+            submitting = false;
+            say('出價欄的數字被改過，不自動送出，請自己確認', true);
+            return;
+          }
           const liveBtn = findSubmit(input);
           if (!liveBtn) { submitting = false; return; }
           submitted = true;
           submitting = false;
-          autoQuotaUse();
-          try {
-            const t = JSON.parse(sessionStorage.getItem('npt-timing') || 'null');
-            if (t) { t.submit = Date.now(); sessionStorage.setItem('npt-timing', JSON.stringify(t)); }
-          } catch (e) {}
+          const subAt = Date.now();
+          // 先點擊送出，點擊後立刻寫入戰報與計時（不拖慢送單）
           liveBtn.click();
+          autoQuotaUse();
+          const t = getTiming();
+          if (t) {
+            t.submit = subAt;
+            t.submitAuto = true;
+            saveTiming(t);
+            upsertBattle(t.id, { submit: subAt, submitAuto: true, outcome: '已自動送出→等結果' });
+          }
         }, jitter);
         return;
       }
-      if (Date.now() - t0 > 15000) { clearInterval(iv); say('等了 15 秒送出按鈕還是不能按（網站驗證沒過？），請自己處理'); }
+      if (Date.now() - t0 > 15000) {
+        clearInterval(iv);
+        say('等了 15 秒送出按鈕還是不能按（網站驗證沒過？），請自己處理');
+        upsertBattle(battleId, { outcome: '⚠ 等送出驗證逾時(15s)' });
+      }
     }, 40);
   }
 })();

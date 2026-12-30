@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NPC 商店行情標籤
 // @namespace    neopets-npc-price-tag
-// @version      6.9.2
+// @version      6.9.6
 // @description  NPC 商店、隱密塔、閣樓、圓頂屋車庫拍賣、雪地車庫拍賣，以及廚房／雪精靈／食人樹／Jhudora 等索禮任務頁：物品圖片左上角顯示 itemdb 市價與利潤；NPC 商店頁另有搶貨清單與補貨監視器：背景盯貨，白名單／利潤達標商品補貨時提醒並自動打開購買視窗。純顯示行情請用「物品行情顯示」
 // @match        https://www.neopets.com/objects.phtml*
 // @match        https://www.neopets.com/faerieland/hiddentower938.phtml*
@@ -24,64 +24,23 @@
 // @updateURL    https://daqingjuan.github.io/neopets/scripts/npc-price-tag.user.js
 // ==/UserScript==
 //
-// v6.9.2：
-//   - 搶貨清單可以「收起」：縮成最左下角的小標籤（顯示件數，停止搶貨時加 ⛔），點一下展開；收起狀態會記住，補貨重載後維持收起。只藏畫面，盯貨、查價、提醒、自動搶、Q 鍵照常執行。
-// v6.9.1：
-//   - 搶貨清單底下的橘色警語拿掉，面板變矮；商品標籤滑鼠停上去的提示裡仍保留「市價是參考價」的提醒。其他邏輯沒動（搶貨順序維持 6.9.0 的白名單優先）。
-// v6.9.0：
-//   - 行情有疑慮（快取過舊、itemdb 標灌水／半年沒更新／待確認、只對到同名商品）時只列出、不自動搶，也不交給議價腳本當市價；白名單照舊。
-//   - itemdb 回的不是行情資料時當成查詢失敗；價格 0 顯示「無行情」。
-//   - 驗證頁／403／429／登出／看不懂的頁面就停手，只有按「繼續盯貨」才恢復（不再每 60 秒自動重試）；驗證、403、429、登出會讓其他分頁一起停，10 分鐘內新開的監視器也先停著。
-//   - 自動按 Yes 只對當下那個購買視窗有效：視窗關掉、改點別件、視窗寫的是別件商品或停手就取消；有 Turnstile 欄位但還沒通過時不按。
-// v6.8.2：
-//   - 移除「更新名單」功能（白名單框的更新區與 7 天提醒），白名單改回手動貼上、按「儲存白名單」。
-//   - 加回行情對應修正：品名＋圖片對不到時，只有同名商品行情一致才採用，避免把別的同名商品價格寫進來。
-// v6.8.1：
-//   - 修復跨腳本斷鏈：saveHaggleHint 同步帶入高價名單（hotStore）市價與 isWl 白名單狀態，解決白名單秒進議價頁卻卡住不自動送出的問題。
-//   - 修復高價漏搶：查價期間（deferLowDeals）除白名單外，一併立即放行高價名單與已確認利潤 ≥ 10 萬的商品，不被旁邊未查價雜貨拖慢。
-// v6.8.0：
-//   - 白名單新增「更新名單」：貼上 itemdb 複製的名單（「品名 240,000 NP」或「品名 | 價格」或純品名），自動清成純品名並取代白名單；名單內的高價商品會從高價名單移除。
-//   - 白名單框內附 itemdb 篩選頁連結（ets 1 頁、regular 3 頁，非難賣、利潤 20 萬以上）。
-//   - 超過 7 天未更新白名單時，白名單按鈕與框內會顯示 ⚠ 提醒。
-// v6.7.1：
-//   - 白名單一律優先：排序先看是否白名單，同層再依利潤排；白名單商品不等查價，有貨就立刻搶。
-//   - 查價中只放行白名單：還有商品在查價時，只有白名單會先搶；其他商品等查價完成後依利潤排序，避免 5 萬的先被搶走、之後大貨搶不到。
-// v6.7.0：
-//   - 併入 v6.6.2 修正：購買視窗關閉但未成交（取消、售罄、沒跳窗）時重設 grabbed 旗標，未成交商品記入本輪「已試過」清單，同一波補貨後面的大貨仍可自動搶。
-//   - 高價名單（新）：利潤達 10 萬的商品自動收錄；白名單文字框可用「品名 | 市價」匯入。名單內商品 12 小時內不再查價，搶貨時用名單市價加即時店價算利潤；白名單模式也會納入名單內的高利潤商品。
-//   - 背景計時改用 Worker（不受分頁節流）：購買視窗偵測與自然延遲不再依賴主執行緒計時器。
+// v6.9.6：
+//   - 按 Yes 後視窗先收掉時，最多等 15 秒讓議價頁出來，期間不重搶、不盯貨。
+//   - 你自己按了 Yes，腳本不再跟著按一次；改點別件後，不會寫進上一筆戰報。
+//   - itemdb 回 429 後 5 分鐘內不再查價（所有分頁共用），也不改打備用網址。
 //
-// v6.6.1：
-//   - 利潤優先＋極速分流：仍有未查價商品時，若已快取商品中有 5 萬以上大貨或白名單，直接依利潤排序秒搶，不再等整批查完；僅剩低利潤時才等查價避免佔位。
-//   - 調快搶貨與自動確認的 humanDelay（點擊商品前 130~270ms / 220~420ms，按 Yes 前 110~240ms），並讓白名單與 5 萬以上大貨共用快速通道。
-//
-// v6.6.0：
-//   - 改為純利潤導向：搶貨排序只看利潤（市價－店價），白名單只決定「是否納入」，不再凌駕利潤。例：白名單 20 萬 vs 非白名單 100 萬，先搶 100 萬。未查到市價者排最後。
-//   - 還有未查價商品時不自動搶，等整批查完依利潤排序再決定（避免小利潤先佔位）。
-//   - 補貨時若 DOM 無法局部更新，改整頁重載後依利潤排序，不再直接搶白名單。
-//   - 刪除未使用的 findLiveItem；搶購加速（priority）僅保留給 5 萬以上大貨。
-//
-// v6.5.2：
-//   - 調低模擬自然停頓頻率（機率從 8% 降至 2.5%，停頓時間改為 +6～14 秒，補貨後 2 分鐘降速期不疊加額外停頓）。
-//
-// v6.5.1：
-//   - 點擊商品或自動搶貨時，同步將商品名稱、店價與市價寫入 sessionStorage（npt-haggle-hint），供 Haggle Price Prefill v1.11 作為開價備援。
-//
-// v6.5.0：
-//   - 局部更新後點擊若 300ms 內未跳出購買視窗，直接判定綁定失效並秒切整頁重載（原需等 1.5 秒）。
-//   - 局部更新換貨時同步清空 MutationObserver 佇列，消除 600ms 後多餘的重複渲染。
-//
-// v6.4.0：
-//   - 修正「未快取神物被已快取小利潤搶先佔位」：仍有未查價商品時，第一輪僅立刻搶白名單／5 萬以上大貨，低門檻商品等查完市價再決定。
-//   - 修正白名單排序權重為絕對優先，並讓多件白名單同時補貨時優先搶市價最高者。
-//   - 新增疑似 RS Ban 自動偵測：連續主動盯貨空倉滿 45 分鐘後自動抽查常駐高庫存商店，若皆售罄則判定疑似 RS Ban 並立即全分頁停手通知。
+// v6.9.5：
+//   - 模式快選調整為：純白名單、百萬以上、50萬以上、10萬以上、手動(Q)。
+//   - 新增「自訂利潤 NP」輸入框（填寫數字按 Enter 或套用即以自訂門檻篩選，清空或設 0 則回到快選檔位；純白名單與手動模式不影響）。
+//   - 修復戰報總耗時計算：若缺商店前段時間，改以 yes / ready 作為起點。
+//   - 確認修復 esc 函式 HTML 實體跳脫字面值語法錯誤。
 
 (() => {
   "use strict";
 
   const PROFIT_GOOD = 10000;
-  const MODE_MIN = { wl: null, "50k": 50000, "10k": 10000, manual: 10000 };
-  const PROFIT_HOT = 50000;
+  const MODE_MIN = { wl: null, "1m": 1000000, "500k": 500000, "100k": 100000, manual: 100000 };
+  const PROFIT_HOT = 500000;
   const CACHE_MS = 60 * 60 * 1000;
   const STALE_MAX_MS = 7 * 24 * 60 * 60 * 1000;
   const HOTKEY = "q";
@@ -89,12 +48,11 @@
   const PREF_KEY = "npt-prefs-v3";
   const WL_KEY = "npt-whitelist-v4";
   const HOT_KEY = "npt-hot-v1";
-  const MIN_KEY = "npt-deals-min-v1";   // 搶貨清單是否收起（獨立存，不會蓋到其他分頁改的模式設定）
-  const HOT_MIN_GAIN = 100000;          // 高價名單門檻：市價 − 店價 ≥ 10 萬
-  const HOT_TTL = 12 * 60 * 60 * 1000;  // 名單內市價 12 小時內不重查
+  const MIN_KEY = "npt-deals-min-v1";
+  const HOT_MIN_GAIN = 1000000;
+  const HOT_TTL = 12 * 60 * 60 * 1000;
   const IS_SHOP = /\/objects\.phtml/.test(location.pathname);
 
-  // ---------- 記憶體常駐快取 + 防抖寫入 ----------
   let memCache = (() => {
     try { return JSON.parse(GM_getValue(CACHE_KEY, "{}")) || {}; } catch { return {}; }
   })();
@@ -126,24 +84,40 @@
   };
   window.addEventListener("pagehide", flushCache);
 
-  const prefs = Object.assign({ focusMode: true, hideHts: false, soundAlert: true, mode: "10k" },
+  const prefs = Object.assign({ focusMode: true, hideHts: false, soundAlert: true, mode: "wl", customMin: 0 },
     (() => { try { return JSON.parse(GM_getValue(PREF_KEY, "{}")); } catch { return {}; } })());
+  if (!(prefs.mode in MODE_MIN)) prefs.mode = "100k";
   const savePrefs = () => { try { GM_setValue(PREF_KEY, JSON.stringify(prefs)); } catch {} };
+
+  const activeMinProfit = () => {
+    if (prefs.mode === "wl") return null;
+    if (prefs.mode !== "manual" && Number(prefs.customMin) > 0) return Math.floor(Number(prefs.customMin));
+    return prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
+  };
 
   const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
   let whitelist = (() => {
     try { const v = JSON.parse(GM_getValue(WL_KEY, "null")); if (Array.isArray(v)) return v; } catch {}
     return [];
   })();
+  const buildWlRank = (list) => {
+    const m = new Map();
+    list.forEach((x, i) => {
+      const k = norm(x);
+      if (k && !m.has(k)) m.set(k, i);
+    });
+    return m;
+  };
   let wlSet = new Set(whitelist.map(norm).filter(Boolean));
+  let wlRank = buildWlRank(whitelist);
   const isWl = (name) => IS_SHOP && wlSet.has(norm(name));
   const saveWl = (list) => {
     whitelist = list.map((x) => x.trim()).filter(Boolean);
     wlSet = new Set(whitelist.map(norm).filter(Boolean));
+    wlRank = buildWlRank(whitelist);
     try { GM_setValue(WL_KEY, JSON.stringify(whitelist)); } catch {}
   };
 
-  // ---------- 高價名單：利潤達門檻自動收錄，或用「品名 | 市價」匯入；名單內商品不必查價 ----------
   const hotStore = (() => {
     try { return JSON.parse(GM_getValue(HOT_KEY, "{}")) || {}; } catch { return {}; }
   })();
@@ -160,7 +134,6 @@
   const saveHot = () => {
     clearTimeout(hotSaveTimer);
     hotSaveTimer = setTimeout(() => {
-      // 多分頁合併：磁碟上較新的紀錄優先，避免互相覆蓋
       try {
         const disk = JSON.parse(GM_getValue(HOT_KEY, "{}")) || {};
         for (const k in disk) if (disk[k] && (!hotStore[k] || disk[k].t > hotStore[k].t)) hotStore[k] = disk[k];
@@ -169,7 +142,6 @@
       try { GM_setValue(HOT_KEY, JSON.stringify(hotStore)); } catch {}
     }, 1000);
   };
-  // 依查到的市價更新名單；名單沒有且利潤達門檻時自動收錄
   function learnHot(name, v, t, gain) {
     if (!IS_SHOP || v == null || !name) return;
     const k = norm(name);
@@ -181,7 +153,6 @@
       saveHot();
     }
   }
-  // 解析白名單文字框：「品名 | 市價」進高價名單，其餘一行一個白名單品名
   function parseWlText(text) {
     const wl = [], hot = [];
     for (const raw of String(text || "").split("\n")) {
@@ -251,6 +222,7 @@
     return m ? m[1] : null;
   };
   const num = (s) => +String(s || "0").replace(/[^\d]/g, "") || 0;
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 
   function wrapImg(img) {
     if (img.parentElement.classList.contains("npt-wrap")) return img.parentElement;
@@ -422,7 +394,7 @@
   }
 
   const isItemImg = (el) => {
-    if (el.closest(".npt-note, .search-helper") || el.classList.contains("searchimg")) return false;
+    if (el.closest(".npt-note, .search-helper, #npt-blog-box") || el.classList.contains("searchimg")) return false;
     const src = el.tagName === "IMG" || el.tagName === "INPUT" ? el.src : el.style.backgroundImage;
     if (!/images\.neopets\.com\/items\//.test(src || "")) return false;
     const r = el.getBoundingClientRect();
@@ -493,12 +465,10 @@
   }
 
   const itemsOf = (json) => (!json ? [] : Array.isArray(json) ? json : Object.values(json)).filter((x) => x && typeof x === "object" && x.name);
-  // 0 代表 itemdb 還沒有價格，不能當成「市價 0」
   const priceOf = (it) => {
     const v = it.price && typeof it.price === "object" ? it.price.value : it.price;
     return v > 0 ? v : null;
   };
-  // itemdb 自己標的風險：v2 是 price.flags；v1 只有 inflated 和 addedAt
   const flagsOf = (it) => {
     const p = it.price;
     if (!p || typeof p !== "object") return [];
@@ -508,18 +478,16 @@
     if (p.addedAt && Date.now() - Date.parse(p.addedAt) > 182 * 86400000) f.push("outdated");
     return f;
   };
-  // 這筆行情能不能拿來「自動」搶：不能就回傳原因，能就回傳 null
   const DOUBT = { inflation: "灌水價", outdated: "行情半年以上沒更新", unconfirmed: "價格待人工確認", unknown: "無行情", nameonly: "只對到同名商品" };
   function priceDoubt(name, hit) {
     if (!hit || !(hit.v > 0)) return "無行情";
     const flag = (hit.f || []).find((x) => DOUBT[x]);
     if (flag) return DOUBT[flag];
     const he = hotEntry(name);
-    const ttl = he && he.v === hit.v ? HOT_TTL : CACHE_MS; // 高價名單的價格沿用原本的 12 小時
+    const ttl = he && he.v === hit.v ? HOT_TTL : CACHE_MS;
     return Date.now() - hit.t > ttl ? "行情過舊" : null;
   }
 
-  // ---------- 背景計時（Worker；不受背景分頁的計時器節流，失敗時退回一般計時器） ----------
   const bgTimer = (() => {
     const cbs = new Map();
     let seq = 0, w = null, tried = false;
@@ -590,21 +558,25 @@
     return { status: 200, json: all };
   }
 
+  // itemdb 回 429 後暫停查價（所有分頁共用），時間到自動恢復
+  const ITEMDB_COOL_KEY = "npt-itemdb-cooldown";
+  const ITEMDB_COOL_MS = 5 * 60 * 1000;
+
   async function lookupChunk(list) {
+    if (Date.now() < (+GM_getValue(ITEMDB_COOL_KEY, 0) || 0)) return { status: 429, json: null };
     let r = await post("https://itemdb.com.br/api/v2/items/many", {
       type: "name_image_id",
       data: list.map((x) => [x.name, x.img]),
       intent: "pricer",
     });
-    if (r.status !== 200 || !itemsOf(r.json).length) {
+    if (r.status !== 429 && (r.status !== 200 || !itemsOf(r.json).length)) {
       const r1 = await post("https://itemdb.com.br/api/v1/items/many", { name: list.map((x) => x.name) });
-      if (r1.status === 200 && itemsOf(r1.json).length) r = r1;
+      if (r1.status === 429 || (r1.status === 200 && itemsOf(r1.json).length)) r = r1;
     }
-    // 200 卻讀不出資料（例如回了驗證頁）是「查詢失敗」，不是「查無行情」
+    if (r.status === 429) { try { GM_setValue(ITEMDB_COOL_KEY, Date.now() + ITEMDB_COOL_MS); } catch {} }
     return r.status === 200 && !r.json ? { status: 200, json: null, bad: true } : r;
   }
 
-  // ---------- 樣式 ----------
   const css = document.createElement("style");
   css.textContent = `
     .npt-host { position: relative; }
@@ -644,9 +616,13 @@
     .shop-item.npt-top-hot  { order: -2; }
     .shop-item.npt-top-wl   { order: -3; }
     .npt-deal-hl.npt-deal-wl { outline-color: #9b00ff !important; outline-width: 6px; }
-    .npt-deals .toggles { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: #333; padding-bottom: 5px; margin-bottom: 2px; border-bottom: 1px solid #cfe9d9; }
+    .npt-deals .toggles { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: #333; padding-bottom: 5px; margin-bottom: 2px; border-bottom: 1px solid #cfe9d9; align-items: center; }
     .npt-deals .toggles label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; user-select: none; }
     .npt-deals .toggles .wlbtn { border: 1px solid #9b00ff; background: #fff; color: #7b00cc; border-radius: 5px; padding: 0 6px; font: 700 11px sans-serif; cursor: pointer; }
+    .npt-deals .custom-min { display: flex; gap: 4px; align-items: center; width: 100%; margin-top: 2px; }
+    .npt-deals .custom-min input { flex: 1; min-width: 0; font: 11.5px sans-serif; padding: 2px 5px; border: 1px solid #9ccab0; border-radius: 4px; }
+    .npt-deals .custom-min button { border: 1px solid #1f9d55; background: #fff; color: #17824a; border-radius: 4px; padding: 2px 6px; font: 700 11px sans-serif; cursor: pointer; }
+    .npt-deals .custom-min button.clr { border-color: #999; color: #666; }
     .npt-deals .wlbox { margin: 4px 0; }
     .npt-deals .wlbox textarea { width: 100%; box-sizing: border-box; height: 90px; font: 12px/1.35 monospace; }
     .npt-deals .wlbox button { margin-top: 3px; border: 0; border-radius: 5px; padding: 3px 9px; background: #9b00ff; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
@@ -671,7 +647,7 @@
       font: 13px/1.4 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; color: #222;
       background: #effaf3; border: 2px solid #1f9d55; border-radius: 10px; padding: 8px 10px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
     .npt-deals h4 { margin: 0 0 6px; font-size: 14px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .npt-deals h4 .hbtns { display: inline-flex; align-items: center; gap: 6px; }
+    .npt-deals h4 .hbtns { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .npt-deals h4 .stopbtn { border: 1px solid #c0392b; background: #fff; color: #c0392b; border-radius: 5px; padding: 1px 6px; font: 700 11px sans-serif; cursor: pointer; }
     .npt-deals h4 .stopbtn.stopped { background: #c0392b; color: #fff; }
     .npt-deals h4 button.cls { border: 0; background: none; cursor: pointer; color: #888; font: inherit; }
@@ -688,7 +664,6 @@
     .npt-deals .gain { color: #1f9d55; font-weight: 700; }
     .npt-deals .go { flex: none; border: 0; border-radius: 6px; padding: 5px 9px; background: #1f9d55; color: #fff; font: 700 12px sans-serif; cursor: pointer; }
     .npt-deals .go:hover { background: #17824a; }
-    .npt-deals h4 .hbtns { flex: none; }
     .npt-deals h4 .minbtn { border: 1px solid #1f9d55; background: #fff; color: #17824a; border-radius: 5px; padding: 1px 6px; font: 700 11px sans-serif; cursor: pointer; white-space: nowrap; }
     .npt-deals .mini { display: none; border: 0; background: none; color: #17824a; padding: 4px 10px; font: 700 12px/1.4 -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; cursor: pointer; white-space: nowrap; }
     .npt-deals .mini.stopped { color: #c0392b; }
@@ -765,7 +740,6 @@
     }
   }
 
-  // ---------- NPC 商店：搶貨清單（局部 DOM 更新） ----------
   let topEl = null;
   let wlOpen = false;
   let dealsMin = (() => { try { return JSON.parse(GM_getValue(MIN_KEY, "false")) === true; } catch { return false; } })();
@@ -779,7 +753,6 @@
   let syncStopUi = () => { if (lastCells) dealsPanel(lastCells, lastCache); };
   let shopObserver = null, obsTimer = null, mutatingLive = false;
 
-  // 記錄即將議價的商品價格、市價（含高價名單）與白名單狀態，供 Haggle Price Prefill v1.16 校驗與備援
   const HAGGLE_HINT_KEY = "npt-haggle-hint";
   const saveHaggleHint = (el) => {
     if (!IS_SHOP || !el) return;
@@ -792,7 +765,6 @@
     const c = loadCache();
     const he = hotEntry(name);
     const rec = c[name + "|" + (img || "")] || c[name + "|"] || (he && { v: he.v, t: he.t });
-    // 只把可信的行情交給議價腳本（它拿市價決定要不要自動送出）
     const market = rec && !priceDoubt(name, rec) ? rec.v : null;
     if (name && price > 0) {
       try {
@@ -831,18 +803,22 @@
       `<span class="hbtns"><button type="button" class="stopbtn" title="與右下角補貨監視器同步：停止自動打開購買視窗"></button><button type="button" class="minbtn" title="縮到最左下角，其他功能照常執行">收起</button><button type="button" class="cls" aria-label="關閉">✕</button></span></h4>` +
       `<div class="stop-notice" hidden>⛔ 自動搶貨已停止（補貨仍會提醒，按 Q 或「去買」可手動搶）</div>` +
       `<div class="toggles modes">` +
-      [["wl", "白名單"], ["50k", "利潤 5 萬以上"], ["10k", "利潤 1 萬以上"], ["manual", "手動（按 Q 才搶）"]]
+      [["wl", "純白名單"], ["1m", "百萬以上"], ["500k", "50 萬以上"], ["100k", "10 萬以上"], ["manual", "手動(Q)"]]
         .map(([v, t]) => `<label><input type="radio" name="npt-mode" value="${v}">${t}</label>`).join("") +
+      `<div class="custom-min">` +
+      `<input type="number" class="min-profit" min="0" step="10000" placeholder="自訂利潤 NP（覆蓋上方快選）">` +
+      `<button type="button" class="apply-min">套用</button>` +
+      `<button type="button" class="clr-min clr">清除</button>` +
+      `</div>` +
       `</div>` +
       `<div class="toggles">` +
       `<label><input type="checkbox" data-pref="focusMode">依利潤排序＋淡化其他</label>` +
       `<label><input type="checkbox" data-pref="hideHts">不列難賣</label>` +
       `<label><input type="checkbox" data-pref="soundAlert">提示音</label>` +
       `<button type="button" class="wlbtn"></button></div>` +
-      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 250000"></textarea><button type="button">儲存白名單</button></div>` +
+      `<div class="wlbox" hidden><textarea placeholder="一行一個完整英文品名（白名單，由上到下決定同波優先順序）。寫成「品名 | 市價」即加入高價名單，例如\nSnowbunny Stamp\nRoyal Potato | 1500000"></textarea><button type="button">儲存白名單</button></div>` +
       `<div class="hk" hidden>⚡ 按鍵盤 ${HOTKEY.toUpperCase()} 打開第一順位商品</div>` +
       `<div class="rows-wrap"></div>`;
-    // 收起只切換樣式：面板和清單都還在、照常更新，不影響盯貨與搶貨
     const setMin = (v) => {
       dealsMin = v;
       box.classList.toggle("min", v);
@@ -857,14 +833,37 @@
       inp.onchange = () => { prefs[inp.dataset.pref] = inp.checked; savePrefs(); if (lastCells) dealsPanel(lastCells, lastCache); };
     });
     box.querySelectorAll("input[name=npt-mode]").forEach((r) => {
-      r.onchange = () => { prefs.mode = r.value; savePrefs(); if (lastCells) dealsPanel(lastCells, lastCache); };
+      r.onchange = () => {
+        prefs.mode = r.value;
+        savePrefs();
+        if (prefs.mode !== "wl") run();
+        else if (lastCells) dealsPanel(lastCells, lastCache);
+      };
     });
+    const minInp = box.querySelector(".min-profit");
+    const applyCustomMin = () => {
+      const val = Math.max(0, Math.floor(Number(minInp.value) || 0));
+      prefs.customMin = val;
+      if (val > 0 && (prefs.mode === "wl" || prefs.mode === "manual")) {
+        prefs.mode = "100k";
+      }
+      savePrefs();
+      if (prefs.mode !== "wl") run();
+      else if (lastCells) dealsPanel(lastCells, lastCache);
+    };
+    box.querySelector(".apply-min").onclick = applyCustomMin;
+    minInp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyCustomMin(); } });
+    box.querySelector(".clr-min").onclick = () => {
+      minInp.value = "";
+      prefs.customMin = 0;
+      savePrefs();
+      if (lastCells) dealsPanel(lastCells, lastCache);
+    };
     const wlBox = box.querySelector(".wlbox");
     box.querySelector(".wlbtn").onclick = () => {
       wlOpen = !wlOpen;
       wlBox.hidden = !wlOpen;
       if (wlOpen) {
-        // 文字框列出白名單，加上名單內的高價商品（「品名 | 市價」）
         const hotList = Object.values(hotStore).filter((e) => !e.del);
         shownHotKeys = new Set(hotList.map((e) => norm(e.name)));
         wlBox.querySelector("textarea").value = [...whitelist, ...hotList.map((e) => `${e.name} | ${e.v}`)].join("\n");
@@ -873,9 +872,7 @@
     wlBox.querySelector("button").onclick = () => {
       const { wl, hot } = parseWlText(wlBox.querySelector("textarea").value);
       saveWl(wl);
-      // 文字框裡被刪掉的高價商品才移除；打開文字框後新自動收錄的不會被誤刪
       const keep = new Set(hot.map((x) => norm(x.name)));
-      // 刪除用墓碑紀錄（del），多分頁合併時才不會被舊資料又寫回來
       for (const k of shownHotKeys) if (!keep.has(k) && hotStore[k] && !hotStore[k].del) hotStore[k] = { name: hotStore[k].name, v: hotStore[k].v, t: Date.now(), del: true };
       const now = Date.now();
       for (const it of hot) {
@@ -902,6 +899,8 @@
     const deals = [];
     const seen = new Set();
     let beep = false, beepWl = false;
+    const thr = activeMinProfit();
+    const isPureWl = prefs.mode === "wl";
     for (const c of cells) {
       c.el.classList.remove("npt-deal-hl", "npt-deal-hot", "npt-deal-wl");
       c.card?.classList.remove("npt-dim", "npt-top-good", "npt-top-hot", "npt-top-wl");
@@ -910,14 +909,10 @@
       const hit = cache[c.key];
       const wl = isWl(c.name);
       const gain = hit && hit.v != null && c.shopPrice ? hit.v - c.shopPrice : null;
-      // 白名單照搶不看行情；其他商品的行情有疑慮就只列出、不自動搶
       const block = wl || gain == null ? null : priceDoubt(c.name, hit);
-      // 被 itemdb 標記的價格不收進高價名單（名單只存數字，標記會弄丟）
       if (hit && !hit.f?.length) learnHot(c.name, hit.v, hit.t, gain);
-      const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
-      // 高價名單：利潤達 10 萬且在名單內的商品，每種模式都納入（白名單模式也是）
-      const hotPick = !wl && gain != null && gain >= HOT_MIN_GAIN && !!hotEntry(c.name);
-      const ok = wl || hotPick || (thr != null && gain != null && gain >= thr && !(prefs.hideHts && hit.s === "hts"));
+      const hotPick = !isPureWl && !wl && gain != null && gain >= HOT_MIN_GAIN && !!hotEntry(c.name) && !(prefs.hideHts && hit?.s === "hts");
+      const ok = wl || hotPick || (!isPureWl && thr != null && gain != null && gain >= thr && !(prefs.hideHts && hit?.s === "hts"));
       if (!ok) {
         if (prefs.focusMode && hit) c.card?.classList.add("npt-dim");
         continue;
@@ -929,22 +924,28 @@
       if ((wl || hot) && !alerted.has(c.key)) { alerted.add(c.key); beep = true; if (wl) beepWl = true; }
       if (seen.has(c.el)) continue;
       seen.add(c.el);
-      // 白名單一律優先，同層再依利潤排；未查到市價者排該層最後
       deals.push({ c, hit, gain, wl, hot, hotPick, block, score: gain ?? -1e15 });
     }
     if (beep) { if (!suppressAlert) alertTone(beepWl); flashTitle(); }
     suppressAlert = false;
-    // 行情有疑慮的排在可信的後面，清單第一筆（Q 鍵）才會是可信的大貨
-    deals.sort((x, y) => (y.wl - x.wl) || (!!x.block - !!y.block) || (y.score - x.score));
+    deals.sort((x, y) => {
+      if (y.wl !== x.wl) return y.wl - x.wl;
+      if (x.wl && y.wl) {
+        const hasX = x.gain != null, hasY = y.gain != null;
+        if (hasX && hasY && y.score !== x.score) return y.score - x.score;
+        return (wlRank.get(norm(x.c.name)) ?? 1e9) - (wlRank.get(norm(y.c.name)) ?? 1e9);
+      }
+      return (!!x.block - !!y.block) || (y.score - x.score);
+    });
     if (prefs.focusMode) deals.forEach((d, i) => { if (d.c.card) d.c.card.style.order = String(-1000 + i); });
     topEl = deals.length ? deals[0].c.el : null;
     lastDeals = deals;
     if (onDeals) {
-      // 查價中（deferLowDeals）立即放行：白名單、高價名單，以及已確認利潤 ≥ 10 萬的大貨
-      // 1 萬～9.9 萬的中小利潤仍等整批查價完成後依利潤排序，避免佔位
-      const autoDeals = deferLowDeals
-        ? deals.filter((d) => d.wl || d.hotPick || (d.gain != null && d.gain >= HOT_MIN_GAIN))
-        : deals;
+      const autoDeals = isPureWl
+        ? deals.filter((d) => d.wl)
+        : deferLowDeals
+          ? deals.filter((d) => d.wl || (!d.block && d.gain != null && d.gain >= HOT_MIN_GAIN))
+          : deals;
       try { onDeals(autoDeals); } catch {}
     }
 
@@ -952,7 +953,7 @@
     const box = ensureDealsBox();
     box.querySelector(".title").textContent = deals.length
       ? `搶貨清單：${deals.length} 件`
-      : prefs.mode === "wl" ? "目前沒有白名單商品" : `目前沒有利潤 ≥ ${zh(MODE_MIN[prefs.mode] ?? PROFIT_GOOD)} 的商品`;
+      : isPureWl ? "目前沒有白名單商品" : `目前沒有利潤 ≥ ${zh(thr ?? PROFIT_GOOD)} 的商品`;
     const mini = box.querySelector(".mini");
     mini.textContent = `▲ 搶貨清單 ${deals.length}${autoOn ? "" : " ⛔"}`;
     mini.classList.toggle("stopped", !autoOn);
@@ -961,6 +962,8 @@
     stopBtn.classList.toggle("stopped", !autoOn);
     box.querySelector(".stop-notice").hidden = autoOn;
     box.querySelectorAll("input[name=npt-mode]").forEach((r) => { r.checked = prefs.mode === r.value; });
+    const minInp = box.querySelector(".min-profit");
+    if (document.activeElement !== minInp) minInp.value = prefs.customMin > 0 ? String(prefs.customMin) : "";
     box.querySelectorAll("input[data-pref]").forEach((inp) => { inp.checked = !!prefs[inp.dataset.pref]; });
     box.querySelector(".wlbtn").textContent = `白名單 ${whitelist.length}｜高價 ${Object.values(hotStore).filter((e) => !e.del).length}`;
     box.querySelector(".wlbox").hidden = !wlOpen;
@@ -1002,7 +1005,6 @@
     }, true);
   }
 
-  // ---------- 主執行流程（pendingRerun 零延遲銜接） ----------
   let running = false, pendingRerun = false;
   async function run() {
     if (running) { pendingRerun = true; return; }
@@ -1032,7 +1034,6 @@
     const now = Date.now();
     for (const k in cache) if (!cache[k] || now - cache[k].t > STALE_MAX_MS) delete cache[k];
 
-    // 高價名單內的商品：沒有比名單更新的快取時，直接用名單市價
     for (const c of cells) {
       const he = hotEntry(c.name);
       if (he && (!cache[c.key] || he.t > cache[c.key].t)) cache[c.key] = { v: he.v, r: null, s: null, sp: null, t: he.t };
@@ -1043,7 +1044,7 @@
     for (const c of cells) {
       const h = cache[c.key];
       const he = hotEntry(c.name);
-      if (he && now - he.t < HOT_TTL) continue; // 名單內且市價還新：不查價
+      if (he && now - he.t < HOT_TTL) continue;
       if ((!h || h.s === undefined || now - Math.max(h.t, h.chk || 0) > CACHE_MS) && !seen.has(c.key)) { seen.add(c.key); need.push(c); }
     }
 
@@ -1051,13 +1052,15 @@
     questSummary(cells, cache);
     dealsPanel(cells, cache, need.length > 0);
 
+    if (IS_SHOP && prefs.mode === "wl") return;
+
     if (need.length) {
       const r = await lookup(need.map((c) => ({ name: c.name, img: c.img })));
       if (r.status === 401 || r.status === 403) {
         note('查不到行情：itemdb 需要先驗證。請先打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 一次，通過驗證後再重新整理這頁。');
         dealsPanel(cells, cache, false);
       } else if (r.status === 429) {
-        note("itemdb 暫時限制查詢次數（查太頻繁），等幾分鐘再重新整理。");
+        note("itemdb 暫時限制查詢次數（查太頻繁），5 分鐘內先不查。");
         dealsPanel(cells, cache, false);
       } else if (r.status !== 200 || r.bad) {
         note(`查行情失敗（${r.bad ? "回傳的不是行情資料" : "狀態碼 " + (r.status || "連不上")}）。可以先打開 <a href="https://itemdb.com.br" target="_blank" rel="noopener">itemdb.com.br</a> 看看是否正常。`);
@@ -1075,12 +1078,9 @@
           byName.set(it.name, [...(byName.get(it.name) || []), val]);
         }
         for (const c of need) {
-          // 先用「品名＋圖片」精準對應；對不到時，只有同名商品的行情全部一致才採用，避免同名的其他商品把錯價寫進來
           const named = byName.get(c.name) || [];
           const sameName = named.length && named.every((x) => x.v === named[0].v) ? named[0] : null;
-          // 圖片對不上、只靠品名對到的：可以顯示，但不能自動搶
           const got = byKey.get(c.key) || (sameName && { ...sameName, f: [...(sameName.f || []), "nameonly"] });
-          // 這次沒查到：保留舊價和舊價的時間，另記查過的時間（避免一直重查），不能當成新價
           cache[c.key] = got || (cache[c.key]?.v != null ? { ...cache[c.key], chk: now } : { v: null, r: null, s: null, sp: null, t: now });
         }
         saveCache(cache);
@@ -1098,7 +1098,7 @@
     if (!collect().length && ++tries < 20) { setTimeout(start, 500); return; }
     run();
 
-    const ours = (n) => n.nodeType !== 1 || n.matches(".npt-tag, .npt-sale, .npt-sale-txt, .npt-wrap, .npt-note, .npt-deals, #srw") || n.closest(".npt-note, .npt-deals, #srw");
+    const ours = (n) => n.nodeType !== 1 || n.matches(".npt-tag, .npt-sale, .npt-sale-txt, .npt-wrap, .npt-note, .npt-deals, #srw, #npt-blog-box") || n.closest(".npt-note, .npt-deals, #srw, #npt-blog-box");
     const obsTarget = IS_SHOP ? (document.querySelector('form[name="items_for_sale"]') || document.body) : document.body;
     shopObserver = new MutationObserver((muts) => {
       if (mutatingLive) return;
@@ -1109,7 +1109,7 @@
 
     if (!IS_SHOP) {
       document.addEventListener("click", (e) => {
-        if (e.target.closest?.(".npt-tag, .npt-note, .npt-deals, #srw")) return;
+        if (e.target.closest?.(".npt-tag, .npt-note, .npt-deals, #srw, #npt-blog-box")) return;
         clearTimeout(obsTimer); obsTimer = setTimeout(run, 800);
       }, true);
     }
@@ -1117,7 +1117,7 @@
 
   // ================= 補貨監視器 =================
   const COORD_KEY = "npt-global-coord-v1";
-  const BLOCK_HOLD_MS = 10 * 60 * 1000; // 遇到驗證／限流／登出後，這段時間內新開的監視器也先停著等你
+  const BLOCK_HOLD_MS = 10 * 60 * 1000;
   const readCoord = () => {
     try { return JSON.parse(localStorage.getItem(COORD_KEY) || "{}") || {}; } catch { return {}; }
   };
@@ -1131,7 +1131,6 @@
     !!d.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]');
 
   const SHOP_URL = IS_SHOP && /[?&]type=shop\b/.test(location.search);
-  // 只有真的商店頁才啟動監視器；驗證頁、登入頁、錯誤頁一律不啟動、也不發任何請求
   const WATCH = SHOP_URL && !!document.querySelector(SHOP_OK + ", .shop-item");
   if (SHOP_URL && !WATCH) {
     if (looksLikeChallenge(document)) writeCoord({ blockedAt: Date.now(), tabId: "page" });
@@ -1140,10 +1139,40 @@
   if (WATCH) (function initWatcher() {
     const KEY_CFG = "srw-config-v4";
     const KEY_LOG = "srw-restock-log-v1";
+    const BATTLE_KEY = "npt-battle-log-v1";
+    const BATTLE_MAX = 20;
+    const RELOAD_META_KEY = "npt-reload-meta";
     const shopId = (location.search.match(/obj_type=(\d+)/) || [, "default"])[1];
     const jget = (k, d) => { try { return JSON.parse(GM_getValue(k, "")) ?? d; } catch { return d; } };
     const jset = (k, v) => { try { GM_setValue(k, JSON.stringify(v)); } catch {} };
     const timing = {};
+
+    const readBattles = () => {
+      try { const a = JSON.parse(localStorage.getItem(BATTLE_KEY) || "[]"); return Array.isArray(a) ? a : []; } catch { return []; }
+    };
+    const upsertBattle = (id, patch) => {
+      if (!id) return;
+      try {
+        const list = readBattles();
+        const idx = list.findIndex((x) => x && x.id === id);
+        if (idx >= 0) {
+          Object.assign(list[idx], patch);
+        } else {
+          list.unshift(Object.assign({ id, at: Date.now() }, patch));
+          if (list.length > BATTLE_MAX) list.length = BATTLE_MAX;
+        }
+        localStorage.setItem(BATTLE_KEY, JSON.stringify(list));
+      } catch {}
+    };
+    const clearBattles = () => { try { localStorage.removeItem(BATTLE_KEY); } catch {} };
+
+    let reloadMeta = null;
+    try {
+      const rm = JSON.parse(sessionStorage.getItem(RELOAD_META_KEY) || "null");
+      if (rm && Date.now() - rm.t < 30000) reloadMeta = rm;
+      sessionStorage.removeItem(RELOAD_META_KEY);
+    } catch {}
+
     const cfg = Object.assign({
       minSec: 4, maxSec: 8, maxPerHour: 5, noHourCap: false, allowRegrab: true,
       autoOpen: true, autoYes: true, notify: true, running: true, smartPace: true,
@@ -1160,7 +1189,6 @@
     let halted = false;
     getAutoGrab = () => !!cfg.autoOpen;
 
-    // ---------- 多分頁跨頁節流與狀態協調（BroadcastChannel + localStorage 樂觀鎖） ----------
     const TAB_ID = shopId + "-" + Math.random().toString(36).slice(2, 8);
     const GLOBAL_MIN_GAP_MS = 2800;
     const OTHER_TAB_BLOCKED = ["其他分頁遇到驗證或限流，本頁一起停", "停止：其他分頁遇到驗證／403／429／登出，全分頁停手"];
@@ -1240,7 +1268,6 @@
       sessionStorage.setItem(ALIVE_KEY, String(Date.now()));
     } catch {}
 
-    // 浮動連續工時（42～57 分鐘）與浮動休息時間（6～13 分鐘）
     const RUN_KEY = "srw-run-since-" + shopId, REST_KEY = "srw-rest-until-" + shopId;
     const WORK_DUR_KEY = "srw-work-dur-" + shopId, REST_DUR_KEY = "srw-rest-dur-" + shopId;
     const randWorkMs = () => (42 + Math.floor(Math.random() * 16)) * 60000;
@@ -1317,7 +1344,6 @@
       } catch {}
     }
 
-    // ---------- 右下角面板 ----------
     const st = document.createElement("style");
     st.textContent = `
     #srw{position:fixed;right:10px;bottom:10px;z-index:99999;width:276px;font:12px/1.4 system-ui,sans-serif;color:#222;background:#fffdf5;border:2px solid #c0392b;border-radius:8px;box-shadow:0 2px 10px #0004}
@@ -1330,6 +1356,7 @@
     #srw button.on{background:#27ae60;color:#fff;border-color:#27ae60}
     #srw button.stopgrab{color:#c0392b;border-color:#c0392b;font-weight:700}
     #srw button.stopgrab.stopped{background:#c0392b;color:#fff;border-color:#c0392b}
+    #srw button.blog{color:#1d4ed8;border-color:#1d4ed8;font-weight:700}
     #srw input[type=number]{width:44px}
     #srw .st{font-weight:700}
     #srw.halted{background:#ffe3e0;border-color:#e00;box-shadow:0 0 0 3px #e0000055,0 2px 10px #0004}
@@ -1337,7 +1364,27 @@
     #srw .hit{background:#fde3e0;border:1px solid #c0392b;border-radius:4px;padding:4px 6px;margin:4px 0;font-weight:700}
     #srw .log{max-height:110px;overflow:auto;border-top:1px dashed #bbb;margin-top:4px;padding-top:3px;color:#555}
     #srw.min .b{display:none}
-    .srw-on .npt-note{bottom:auto;top:80px}`;
+    .srw-on .npt-note{bottom:auto;top:80px}
+    #npt-blog-box{position:fixed;right:12px;bottom:56px;z-index:100000;width:520px;max-width:calc(100vw - 24px);max-height:72vh;display:flex;flex-direction:column;
+      font:12px/1.45 -apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;color:#222;background:#fff;border:2px solid #1d4ed8;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.3);color-scheme:light}
+    #npt-blog-box .bh{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:7px 10px;background:#1d4ed8;color:#fff;border-radius:7px 7px 0 0;font-weight:700}
+    #npt-blog-box .bh .bbtns{display:inline-flex;gap:5px}
+    #npt-blog-box .bh button{font:700 11px sans-serif;padding:2px 7px;border:1px solid rgba(255,255,255,.6);border-radius:4px;background:rgba(255,255,255,.15);color:#fff;cursor:pointer}
+    #npt-blog-box .bh button:hover{background:rgba(255,255,255,.3)}
+    #npt-blog-box .blist{overflow:auto;padding:6px 10px;flex:1}
+    #npt-blog-box .bitem{padding:6px 0;border-bottom:1px solid #e5e7eb}
+    #npt-blog-box .bitem:last-child{border-bottom:0}
+    #npt-blog-box .btop{display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-weight:700}
+    #npt-blog-box .bt{color:#666;font-weight:500;font-family:ui-monospace,Menlo,monospace;font-size:11px}
+    #npt-blog-box .btag{padding:0 5px;border-radius:4px;font-size:11px;font-weight:700}
+    #npt-blog-box .btag.ok{background:#dcfce7;color:#166534}
+    #npt-blog-box .btag.fail{background:#fee2e2;color:#991b1b}
+    #npt-blog-box .btag.warn{background:#fef3c7;color:#92400e}
+    #npt-blog-box .btag.wl{background:#f3e8ff;color:#6b21a8}
+    #npt-blog-box .btag.rld{background:#ffedd5;color:#9a3412}
+    #npt-blog-box .btime{margin-top:2px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#374151}
+    #npt-blog-box .bslow{color:#b91c1c;font-weight:700}
+    #npt-blog-box .braw{margin-top:2px;font-size:11px;color:#6b7280;word-break:break-word}`;
     document.head.appendChild(st);
     document.body.classList.add("srw-on");
     const box = document.createElement("div");
@@ -1351,6 +1398,7 @@
         <button class="stopgrab" title="停止自動打開購買視窗（背景仍持續盯貨與提醒，與左下角搶貨清單同步）">停止搶貨</button>
         <button class="yes">自動按 Yes</button>
         <button class="test">測試音</button>
+        <button class="blog" title="展開最近 20 筆搶貨各階段毫秒戰報">戰報</button>
       </div>
       <div class="row">間隔 <input type="number" class="mn" min="2" max="60" step="0.5"> ~ <input type="number" class="mx" min="2" max="120" step="0.5"> 秒 <span title="常態分布平均間隔（最低 2 秒，附帶偶發自然停頓）">ⓘ</span></div>
       <div class="row">每小時最多搶 <input type="number" class="mh" min="1" max="99" step="1"> 件 <span class="hc"></span> <span title="所有自動搶（白名單補貨、利潤達標）合計，滿了就暫停自動搶；按 Q／去買的手動搶不受限">ⓘ</span></div>
@@ -1364,6 +1412,90 @@
     </div>`;
     document.body.appendChild(box);
     const $ = (s) => box.querySelector(s);
+
+    let blogBox = null;
+    const fmtDur = (a, b, slowMs = 999999) => {
+      if (!a || !b || b < a) return "–";
+      const d = b - a;
+      const s = d < 1000 ? `${d}ms` : `${(d / 1000).toFixed(2)}s`;
+      return d >= slowMs ? `<span class="bslow">${s}</span>` : s;
+    };
+    const fmtDurTxt = (a, b) => (!a || !b || b < a ? "–" : (b - a) < 1000 ? `${b - a}ms` : `${((b - a) / 1000).toFixed(2)}s`);
+    const battlePlainText = (list) => list.map((b) => {
+      const tm = b.at ? new Date(b.at).toLocaleTimeString("en-GB") : "–";
+      const startTs = b.detect || b.open || b.yes || b.ready;
+      const endTs = b.resultAt || b.submit || b.ready || b.yes || b.open;
+      const flags = [b.wl ? "白名單" : "", b.reloaded ? "重載" : "", b.auto === false ? "手動開窗" : "", b.shopId ? "#" + b.shopId : ""].filter(Boolean).join("/");
+      const dur = `偵測→開窗 ${fmtDurTxt(b.detect, b.open)} | 開窗→Yes ${fmtDurTxt(b.open, b.yes)} | Yes→就緒 ${fmtDurTxt(b.yes, b.ready)} | 就緒→送出 ${fmtDurTxt(b.ready, b.submit)} | 送出→結果 ${fmtDurTxt(b.submit, b.resultAt)} | 共 ${fmtDurTxt(startTs, endTs)}`;
+      return `[${tm}] ${b.outcome || "進行中"} ${b.name || "(未知)"} ${flags ? "(" + flags + ")" : ""}\n  ${dur}` + (b.raw ? `\n  回傳：${b.raw}` : "");
+    }).join("\n");
+
+    function renderBattleModal() {
+      if (!blogBox) return;
+      const list = readBattles();
+      blogBox.querySelector(".btitle").textContent = `📊 搶貨戰報（最近 ${list.length} / ${BATTLE_MAX} 筆）`;
+      const wrap = blogBox.querySelector(".blist");
+      if (!list.length) {
+        wrap.innerHTML = `<div style="padding:14px 4px;color:#666;text-align:center">尚無搶貨戰報紀錄。觸發搶貨或進議價頁後會自動寫入。</div>`;
+        return;
+      }
+      wrap.innerHTML = list.map((b) => {
+        const tm = b.at ? new Date(b.at).toLocaleTimeString("en-GB") : "–";
+        const out = b.outcome || "紀錄中";
+        const cls = /成交/.test(out) ? "ok" : /SOLD OUT|⛔|失敗|攔截/.test(out) ? "fail" : "warn";
+        const startTs = b.detect || b.open || b.yes || b.ready;
+        const endTs = b.resultAt || b.submit || b.ready || b.yes || b.open;
+        const yesTag = b.yesAuto === false ? "(手)" : "";
+        const subTag = b.submitAuto === false ? "(手)" : "";
+        return `<div class="bitem">` +
+          `<div class="btop">` +
+          `<span class="bt">${esc(tm)}</span>` +
+          `<span class="btag ${cls}">${esc(out)}</span>` +
+          `<span>${esc(b.name || "(未記錄品名)")}</span>` +
+          (b.wl ? `<span class="btag wl">白名單</span>` : "") +
+          (b.reloaded ? `<span class="btag rld">整頁重載</span>` : "") +
+          (b.shopId ? `<span class="bt">#${esc(b.shopId)}</span>` : "") +
+          `</div>` +
+          `<div class="btime">` +
+          `偵→窗 ${fmtDur(b.detect, b.open, 800)}｜` +
+          `窗→Yes${yesTag} ${fmtDur(b.open, b.yes, 600)}｜` +
+          `Yes→就緒 ${fmtDur(b.yes, b.ready, 1500)}｜` +
+          `就緒→送${subTag} ${fmtDur(b.ready, b.submit, 800)}｜` +
+          `送→果 ${fmtDur(b.submit, b.resultAt, 1500)}｜` +
+          `<b>共 ${fmtDur(startTs, endTs, 3500)}</b>` +
+          `</div>` +
+          (b.raw ? `<div class="braw">回傳：${esc(b.raw)}</div>` : "") +
+          `</div>`;
+      }).join("");
+    }
+    function toggleBattleModal() {
+      if (blogBox && blogBox.isConnected) { blogBox.remove(); blogBox = null; return; }
+      blogBox = document.createElement("div");
+      blogBox.id = "npt-blog-box";
+      blogBox.innerHTML =
+        `<div class="bh"><span class="btitle"></span><span class="bbtns">` +
+        `<button type="button" class="bref">重整</button>` +
+        `<button type="button" class="bcopy">複製</button>` +
+        `<button type="button" class="bclr">清空</button>` +
+        `<button type="button" class="bcls">✕</button>` +
+        `</span></div><div class="blist"></div>`;
+      blogBox.querySelector(".bref").onclick = renderBattleModal;
+      blogBox.querySelector(".bcopy").onclick = async () => {
+        const btn = blogBox.querySelector(".bcopy");
+        const txt = battlePlainText(readBattles()) || "（無紀錄）";
+        try { await navigator.clipboard.writeText(txt); btn.textContent = "已複製✓"; } catch { btn.textContent = "複製失敗"; }
+        setTimeout(() => { if (btn) btn.textContent = "複製"; }, 2000);
+      };
+      blogBox.querySelector(".bclr").onclick = () => {
+        if (!confirm("確定要清空所有搶貨戰報紀錄嗎？")) return;
+        clearBattles();
+        renderBattleModal();
+      };
+      blogBox.querySelector(".bcls").onclick = () => { blogBox?.remove(); blogBox = null; };
+      document.body.appendChild(blogBox);
+      renderBattleModal();
+    }
+
     $(".h").addEventListener("click", () => box.classList.toggle("min"));
     $(".sum").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1380,7 +1512,7 @@
     function addLog(t) {
       logLines.unshift(new Date().toLocaleTimeString("en-GB") + " " + t);
       logLines.length = Math.min(logLines.length, 30);
-      $(".log").innerHTML = logLines.map((x) => `<div>${x.replace(/</g, "&lt;")}</div>`).join("");
+      $(".log").innerHTML = logLines.map((x) => `<div>${esc(x)}</div>`).join("");
     }
     function refreshButtons() {
       $(".tgl").textContent = navigating ? "繼續盯貨" : (cfg.running && !halted ? "暫停盯貨" : "繼續盯貨");
@@ -1422,6 +1554,7 @@
     $(".regrab").onclick = () => { cfg.allowRegrab = !cfg.allowRegrab; saveCfg(); refreshButtons(); };
     $(".smart").onclick = () => { cfg.smartPace = !cfg.smartPace; saveCfg(); refreshButtons(); };
     $(".test").onclick = () => { ding(2); desktopNotify("測試通知"); };
+    $(".blog").onclick = toggleBattleModal;
     $(".mh").onchange = () => { cfg.maxPerHour = Math.max(1, Math.floor(+$(".mh").value || 5)); saveCfg(); refreshButtons(); };
     $(".mn").onchange = $(".mx").onchange = () => {
       cfg.minSec = Math.max(2, +$(".mn").value || 4);
@@ -1429,7 +1562,6 @@
       saveCfg(); refreshButtons();
     };
 
-    // ---------- 補貨紀錄 ----------
     let restockTimes = jget(KEY_LOG, {})[shopId] || [];
     let lastRestockAt = restockTimes.length ? restockTimes[restockTimes.length - 1] : 0;
 
@@ -1466,21 +1598,17 @@
     showSummary();
     setInterval(showSummary, 1000);
 
-    // ---------- 命中處理 ----------
     const popupEl = () => document.getElementById("confirmPurchasePopup");
     const popupShown = (p) => !!p && getComputedStyle(p).display !== "none";
-    // 視窗開著、網站驗證也完成了，才回傳可以按的 Yes 按鈕
     function readyYesButton() {
       const pop = popupEl();
       if (pop && !popupShown(pop)) return null;
       const btn = document.getElementById("confirm-link");
       if (!btn || btn.disabled || btn.hasAttribute("disabled") || btn.getAttribute("aria-disabled") === "true" || btn.classList.contains("disabled")) return null;
-      // 視窗裡有驗證欄位而還沒拿到 token：就算按鈕亮了也不按。沒有這個欄位時照原本只看按鈕狀態
       const tok = (pop || document.body).querySelector('input[name="cf-turnstile-response"]');
       if (tok && !tok.value) return null;
       return btn;
     }
-    // 視窗裡寫的是別件商品就不能按（視窗沒寫品名時無從判斷，照舊）
     function popupShowsOther(name) {
       const text = popupEl()?.textContent || "";
       const shown = [...document.querySelectorAll(".shop-item .item-img")]
@@ -1489,7 +1617,6 @@
         .sort((a, b) => b.length - a.length)[0];
       return !!shown && !!name && shown !== name;
     }
-    // 一個購買視窗只有一個「待按 Yes」；視窗關掉、換商品、停手就取消
     let confirmJob = null;
     const stopAutoConfirm = () => { if (confirmJob) { confirmJob.stop(); confirmJob = null; } };
     function autoConfirm(name) {
@@ -1501,34 +1628,75 @@
         waiting = true;
         await humanDelay(110, 240);
         waiting = false;
-        // 等待的這段時間視窗可能已取消、換了商品或停手了：按之前全部重查
         const btn = readyYesButton();
         if (cancelled || halted || !cfg.autoYes || !btn || popupShowsOther(name)) return;
-        stop(); // 一個視窗只按一次
-        addLog("驗證已通過，自動按 Yes");
-        timing.yes = Date.now();
-        try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+        stop();
+        const yesAt = Date.now();
+        timing.yes = yesAt;
+        timing.yesAuto = true;
         btn.click();
+        addLog("驗證已通過，自動按 Yes");
+        try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+        upsertBattle(timing.id, { yes: yesAt, yesAuto: true, outcome: "已按Yes→跳轉議價" });
       };
       const obs = new MutationObserver(check);
       const to = setTimeout(() => {
         stop();
         setSt("驗證沒自動通過，請手動處理", "#c0392b");
         addLog("等驗證超過 60 秒，已放棄自動按 Yes");
+        if (timing.id && !timing.yes) upsertBattle(timing.id, { resultAt: Date.now(), outcome: "等Yes驗證逾時(60s)" });
       }, 60000);
       confirmJob = { stop, check };
       obs.observe(popupEl() || document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "aria-disabled", "class", "value"] });
       check();
     }
-    // 你自己點了商品：先前那個視窗的自動確認作廢
-    document.addEventListener("pointerdown", (e) => { if (e.target.closest?.(".shop-item")) stopAutoConfirm(); }, true);
+    document.addEventListener("pointerdown", (e) => {
+      const card = e.target.closest?.(".shop-item");
+      if (!card) return;
+      stopAutoConfirm();
+      // 改點別件：之後的手動 Yes 不可以寫進上一筆戰報
+      const picked = (card.querySelector(".item-img")?.dataset.name || card.querySelector(".item-name")?.textContent || "").trim();
+      if (picked !== timing.name) timing.id = null;
+    }, true);
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("#confirm-link");
+      if (!btn || readyYesButton() !== btn) return;
+      stopAutoConfirm();   // 已經按下去了，就不要再替你按一次
+      if (!timing.id || timing.yes) return;
+      const yesAt = Date.now();
+      timing.yes = yesAt;
+      timing.yesAuto = false;
+      try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+      upsertBattle(timing.id, { yes: yesAt, yesAuto: false, outcome: "手動Yes→跳轉議價" });
+    }, true);
 
+    const NAV_WAIT_MS = 15000;   // 按 Yes 後最多等這麼久讓議價頁出來
     let popupWatchStop = null;
     const stopPopupWatch = () => { if (popupWatchStop) { popupWatchStop(); popupWatchStop = null; } };
     afterOpen = (el, isAuto = false) => {
-      timing.open = Date.now();
-      if (Date.now() - (timing.detect || 0) > 60000) delete timing.detect;
+      const nowOpen = Date.now();
+      const fromReload = reloadMeta && nowOpen - reloadMeta.t < 30000 ? reloadMeta : null;
+      reloadMeta = null;
+      const itemName = (el.dataset.name || el.closest(".shop-item")?.querySelector(".item-name")?.textContent || "").trim();
+      const battleId = fromReload?.id || (nowOpen + "-" + Math.random().toString(36).slice(2, 6));
+      const detTs = fromReload?.detect || (nowOpen - (timing.detect || 0) <= 60000 ? timing.detect : null);
+
+      timing.id = battleId;
+      timing.shopId = shopId;
+      timing.name = itemName;
+      timing.wl = isWl(itemName);
+      timing.auto = !!isAuto;
+      timing.reloaded = !!fromReload?.reloaded;
+      timing.detect = detTs;
+      timing.open = nowOpen;
       delete timing.yes;
+      delete timing.yesAuto;
+      delete timing.ready;
+      delete timing.submit;
+      delete timing.submitAuto;
+      delete timing.resultAt;
+      try { sessionStorage.setItem("npt-timing", JSON.stringify(timing)); } catch {}
+
       navigating = true;
       const liveAtOpen = usedLiveRefresh;
       usedLiveRefresh = false;
@@ -1538,29 +1706,47 @@
       setSt(willConfirm ? "已打開購買視窗：完成驗證後自動按 Yes" : "已打開購買視窗：請自己確認", "#c0392b");
       box.classList.add("min");
       stopAutoConfirm();
-      if (willConfirm) autoConfirm((el.dataset.name || el.closest(".shop-item")?.querySelector(".item-name")?.textContent || "").trim());
+      if (willConfirm) autoConfirm(itemName);
+
+      const snap = {
+        at: detTs || nowOpen, shopId, name: itemName, wl: timing.wl, auto: !!isAuto,
+        reloaded: timing.reloaded, detect: detTs, open: nowOpen,
+        outcome: willConfirm ? "已開窗→等自動Yes" : "已開窗→等手動Yes",
+      };
+      setTimeout(() => upsertBattle(battleId, snap), 0);
 
       stopPopupWatch();
       const t0 = Date.now();
-      let popupEverVisible = popupShown(popupEl()); // 點下去當下視窗通常就開了；沒記到的話，秒關會漏掉
+      let popupEverVisible = popupShown(popupEl());
+      let waitingNav = false;
       popupWatchStop = bgTimer.every(100, () => {
         const pop = popupEl();
         const visible = popupShown(pop);
         if (visible) popupEverVisible = true;
-        else if (popupEverVisible) stopAutoConfirm(); // 視窗一關就作廢，不能留到下一個視窗
-        if (visible && confirmJob) confirmJob.check(); // 按鈕狀態若不是靠屬性改的，這裡補看
+        else if (popupEverVisible) stopAutoConfirm();
+        if (visible && confirmJob) confirmJob.check();
         const elapsed = Date.now() - t0;
         if (isAuto && liveAtOpen && !popupEverVisible && elapsed >= 300 && !halted) {
           stopPopupWatch();
           addLog("局部更新後點擊未跳出視窗，改為整頁重載");
-          reloadFor(lastPendingKind || "profit", "局部更新點擊無效，改為整頁重載…");
+          upsertBattle(battleId, { reloaded: true, outcome: "局部更新失效→整頁重載" });
+          reloadFor(lastPendingKind || "profit", "局部更新點擊無效，改為整頁重載…", { id: battleId, detect: detTs || nowOpen });
           return;
         }
         if (elapsed < 1500) return;
         if (!visible) {
+          // 按過 Yes：視窗收起來代表正在跳到議價頁，這段時間維持「跳轉中」
+          if (timing.yes && Date.now() - timing.yes < NAV_WAIT_MS) {
+            expectedAt = 0;      // 不讓計時器看門狗把這段等待當成當掉
+            if (!waitingNav) { waitingNav = true; setSt("已按 Yes，等議價頁載入…", "#c0392b"); }
+            return;
+          }
           stopPopupWatch();
           if (pop) stopAutoConfirm();
-          // 購買視窗關了但沒離開頁面（取消、售罄、沒跳窗）：解除本輪搶貨旗標，並記下這件商品
+          upsertBattle(battleId, {
+            resultAt: Date.now(),
+            outcome: timing.yes ? "已按Yes但未跳轉" : "視窗關閉/售罄未跳頁",
+          });
           grabbed = false;
           if (isAuto && lastGrabName) failedGrab.add(norm(lastGrabName));
           lastGrabName = null;
@@ -1585,7 +1771,7 @@
     };
     let grabbed = false, skipLogged = false;
     let lastGrabName = null;
-    const failedGrab = new Set(); // 本輪補貨中已試過但視窗沒成交的商品（norm 名稱）
+    const failedGrab = new Set();
     const GRAB_TIMES = "npt-grab-times";
     const recentGrabs = () => { try { return JSON.parse(sessionStorage.getItem(GRAB_TIMES) || "[]").filter((t) => Date.now() - t < 600000); } catch { return []; } };
 
@@ -1614,7 +1800,7 @@
 
     onDeals = (deals) => {
       if (halted || grabbed || navigating || !deals.length) return;
-      const trusted = deals.filter((d) => !d.block); // 行情有疑慮的只列在清單上
+      const trusted = deals.filter((d) => !d.block);
       const avail = trusted.filter((d) => !recentlyGrabbed(d.c.name) && !failedGrab.has(norm(d.c.name)));
       if (!avail.length) {
         if (trusted.length && !skipLogged) { skipLogged = true; addLog("達標商品剛搶過，這次不重複搶（按 Q 可手動搶）"); }
@@ -1632,7 +1818,7 @@
       if (hourFull()) { capNotice(); return; }
       if (recentGrabs().length >= 10) { addLog("10 分鐘內已自動搶 10 件，達上限，不再自動搶"); grabbed = true; return; }
       if (needAlert) { alertTone(false); desktopNotify(`${target.c.name} 利潤 ${(target.gain ?? 0).toLocaleString("en-US")}`); }
-      $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${target.c.name.replace(/</g, "&lt;")}</div>`;
+      $(".hits").innerHTML = `<div class="hit">${target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US")}：${esc(target.c.name)}</div>`;
       const isPriority = !!(target.wl || target.hot || (target.gain != null && target.gain >= PROFIT_HOT));
       grab(target.c.el, target.c.name, target.wl ? "白名單" : "利潤 " + (target.gain ?? 0).toLocaleString("en-US"), isPriority);
     };
@@ -1644,7 +1830,7 @@
         const vb = (cNow[b.name + "|" + (b.img || "")] || cNow[b.name + "|"])?.v ?? 0;
         return vb - va;
       });
-      $(".hits").innerHTML = sortedHits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${h.name.replace(/</g, "&lt;")} ×${h.stock}（${h.price} NP）</div>`).join("");
+      $(".hits").innerHTML = sortedHits.map((h) => `<div class="hit">${initial ? "目前有貨" : "補貨"}：${esc(h.name)} ×${h.stock}（${esc(h.price)} NP）</div>`).join("");
       const msg = sortedHits.map((h) => `${h.name} ×${h.stock}`).join("、");
       addLog("命中 " + msg);
       if (initial) return;
@@ -1667,16 +1853,23 @@
         doAlert();
         return;
       }
-      // DOM 未能更新時不直接搶白名單（會繞過利潤比較），改整頁重載後依利潤排序決定
       doAlert();
       reloadFor("wl", "補貨了，重新載入頁面以依利潤排序…");
     }
 
-    function reloadFor(k, text) {
+    function reloadFor(k, text, meta = null) {
       navigating = true;
       cancelSchedule();
       flushCache();
-      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k })); } catch {}
+      try {
+        sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k }));
+        sessionStorage.setItem(RELOAD_META_KEY, JSON.stringify({
+          id: meta?.id || null,
+          detect: meta?.detect || timing.detect || Date.now(),
+          reloaded: true,
+          t: Date.now(),
+        }));
+      } catch {}
       setSt(text, "#c0392b");
       location.reload();
     }
@@ -1701,7 +1894,7 @@
 
     function mayQualify(changed, hotOnly = false) {
       const cache = loadCache();
-      const thr = prefs.mode in MODE_MIN ? MODE_MIN[prefs.mode] : PROFIT_GOOD;
+      const thr = activeMinProfit();
       return changed.some((it) => {
         const he = hotEntry(it.name);
         if (he && it.priceNum && he.v - it.priceNum >= HOT_MIN_GAIN) return true;
@@ -1716,7 +1909,7 @@
     }
     function handleRestock(changed, hits, doc) {
       if (navigating) return;
-      const wantProfit = mayQualify(changed, prefs.mode === "wl");
+      const wantProfit = prefs.mode === "wl" ? false : mayQualify(changed, false);
       if (!hits.length && !wantProfit) { if (prefs.mode !== "wl") addLog("補貨：已存行情都沒達標，不處理"); return; }
       const fresh = refreshLive(doc);
       if (hits.length) { hitAlert(hits, false, fresh); return; }
@@ -1735,7 +1928,6 @@
       else setSt("盯貨中" + suffix, cfg.autoOpen ? "#27ae60" : "#c0392b");
     }
 
-    // ---------- 疑似 RS Ban 自動偵測與哨兵抽查 ----------
     const RS_BAN_EMPTY_MS = 45 * 60000;
     const RS_BAN_MIN_POLLS = 120;
     const CANARY_SHOP_IDS = ["7", "4", "30", "42"];
@@ -1820,12 +2012,10 @@
       }
     }
 
-    // ---------- 主迴圈（含跨分頁協調 + 10 秒逾時保護 + 指數退避） ----------
     let prev = null, polling = false, failStreak = 0, backoffMs = 0, deferMs = 0;
     const myUser = () => (document.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
     const userOf = (d) => (d.querySelector('a[href*="userlookup.phtml?user="]')?.getAttribute("href") || "").split("user=")[1] || "";
     let curUser = myUser();
-    // 停手：取消排程，之後只有你按「繼續盯貨」才會恢復（不自己探測、不自己恢復）
     function haltWatch(msg, logMsg, title = "盯貨停止") {
       const first = !halted;
       halted = true;
@@ -1842,7 +2032,6 @@
       }
     }
     const PAGE_MSG = { challenge: "網站要求驗證", denied: "網站拒絕存取（403）", throttled: "網站限流（429）", login: "帳號似乎已登出，請重新登入", unknown: "抓到看不懂的頁面" };
-    // 抓回來的是什麼頁面：只有 "shop" 可以繼續自動操作
     function pageKind(res, html, doc) {
       if (res.headers.get("cf-mitigated") === "challenge") return "challenge";
       if (res.status === 403) return "denied";
@@ -1852,7 +2041,6 @@
       if (res.url.includes("login") || html.includes("login.phtml")) return "login";
       return looksLikeChallenge(doc) ? "challenge" : "unknown";
     }
-    // 驗證、403、429、登出是整個網站的事：通知其他分頁一起停
     function blockAll(kind, status) {
       writeCoord({ blockedAt: Date.now(), tabId: TAB_ID });
       try { bc?.postMessage({ type: "blocked", tabId: TAB_ID }); } catch {}
@@ -1887,11 +2075,11 @@
           return;
         }
         slotClaimed = true;
-        if (halted) { releasePollSlot(0); return; } // 排隊期間被叫停
+        if (halted) { releasePollSlot(0); return; }
         const res = await fetch(location.href, { credentials: "include", cache: "no-store", signal: ac.signal });
         const html = await res.text();
         try { sessionStorage.setItem(ALIVE_KEY, String(Date.now())); } catch {}
-        if (halted) { releasePollSlot(0); return; } // 抓取期間被叫停：這份結果不再拿來自動操作
+        if (halted) { releasePollSlot(0); return; }
 
         if (res.ok && !res.headers.get("cf-mitigated") && prev && prev.size === 0 && !html.includes("shop-item") && html.includes("soldOutMessage")) {
           releasePollSlot(0);
@@ -1906,7 +2094,7 @@
         const items = parseShop(doc);
         const kind = pageKind(res, html, doc);
 
-        if (kind === "server") { // 5xx 之類的伺服器錯誤：退避重試幾次，再不行就停
+        if (kind === "server") {
           failStreak++;
           if (failStreak <= BACKOFF_STEPS.length) {
             backoffMs = BACKOFF_STEPS[failStreak - 1];
@@ -1922,7 +2110,7 @@
           haltWatch("連續異常 HTTP " + res.status, "停止：連續 3 次退避仍失敗，請手動打開商店頁檢查");
           return;
         }
-        if (kind !== "shop") { // 驗證／403／429／登入／看不懂的頁面：一次就停
+        if (kind !== "shop") {
           releasePollSlot(60000);
           slotClaimed = false;
           if (kind === "unknown") haltWatch(PAGE_MSG.unknown, `停止：抓到看不懂的頁面（HTTP ${res.status}），請打開商店頁檢查`);
@@ -2008,7 +2196,6 @@
       return Math.round(sec * 1000);
     }
 
-    // ---------- 背景計時器（修正 Worker 防疊加 + 支援取消 + 看門狗） ----------
     let worker = null, timeoutId = null;
     function cancelSchedule() {
       clearTimeout(timeoutId);
@@ -2066,7 +2253,6 @@
       try { sessionStorage.setItem(PENDING_KEY, JSON.stringify({ n: "", t: Date.now(), k: "profit" })); } catch {}
       location.reload();
     });
-    // 剛遇過驗證／限流／登出：新開的監視器先停著，等你確認
     if (Date.now() - (readCoord().blockedAt || 0) < BLOCK_HOLD_MS) haltWatch("剛遇到過驗證或限流", "停止：10 分鐘內遇到過驗證／403／429／登出，確認後按「繼續盯貨」");
     else schedule(0);
     if (lastDeals.length) onDeals(lastDeals);
