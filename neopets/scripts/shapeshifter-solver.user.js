@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Neopets 變形大師解題（Shapeshifter Solver）
 // @namespace    neopets-shapeshifter-solver
-// @version      1.2
+// @version      1.3
 // @description  Shapeshifter：自動算出每個形狀要放哪裡，標出下一步；可勾「自動連續破關」一路往上衝高分榜
 // @match        https://www.neopets.com/medieval/shapeshifter.phtml*
 // @match        https://www.neopets.com/medieval/process_shapeshifter.phtml*
@@ -15,6 +15,7 @@
 // - 進遊戲頁自動讀盤面、符號循環、目前形狀和後面所有形狀，算出整關的解法
 // - 1.1：改在背景執行緒計算（頁面不會卡），解法換成「四組中間相遇」，會顯示進度
 // - 1.2：大盤面不再卡住（分桶數跟著盤面大小走，不會把記憶體吃光）
+// - 1.3：形狀多的關卡（第 43 關）解得出來：四組分得更平均，解很多的盤面改用抽樣
 // - 盤面上用綠框標出「下一步」要放的位置，右下角面板列出全部步驟
 // - 按「下一步」放一個形狀；勾「自動連續破關」會自己一步一步放、過關後自動開下一關
 // - 可設「打到第幾關停」，輸了或算不出來會停下來
@@ -89,7 +90,7 @@
     const total = shapes.reduce((t, s) => t + s.length, 0), need = def.reduce((t, v) => t + v, 0);
     if (total < need || (total - need) % n) return null;
 
-    // 分四組：一樣的形狀綁在一起（只排一次），四組的組合數盡量平均
+    // 分四組：一樣的形狀綁在一起（只排一次）。先大的先放，再用搬移、交換把四組調到差不多大
     const same = new Map();
     shapes.forEach((pts, i) => {
       const sig = pts.map(([x, y]) => x + "," + y).sort().join(";");
@@ -97,35 +98,66 @@
       same.get(sig).push(i);
     });
     const cost = (ids) => { let c = 0; const m = spots[ids[0]].length; for (let i = 1; i <= ids.length; i++) c += Math.log((m - 1 + i) / i); return c; };
-    const bins = [0, 1, 2, 3].map(() => ({ cost: 0, ids: [], sig: [] }));
     // 同一種形狀太多個會讓單一組爆掉，超過四分之一就拆開
     const quarter = [...same.values()].reduce((t, ids) => t + cost(ids), 0) / 4;
     const split = (sig, ids) => (ids.length > 1 && cost(ids) > quarter
       ? [...split(sig, ids.slice(0, ids.length >> 1)), ...split(sig, ids.slice(ids.length >> 1))] : [[sig, ids]]);
-    [...same.entries()].flatMap(([sig, ids]) => split(sig, ids)).sort((a, b) => cost(b[1]) - cost(a[1])).forEach(([sig, ids]) => {
-      const bin = bins.reduce((m, b) => (b.cost < m.cost ? b : m));
-      bin.cost += cost(ids); ids.forEach((i) => { bin.ids.push(i); bin.sig.push(sig); });
-    });
+    const bins = [0, 1, 2, 3].map(() => ({ cost: 0, parts: [] }));
+    [...same.entries()].flatMap(([sig, ids]) => split(sig, ids))
+      .map(([sig, ids]) => ({ sig, ids, cost: cost(ids) }))
+      .sort((a, b) => b.cost - a.cost)
+      .forEach((x) => { const bin = bins.reduce((m, b) => (b.cost < m.cost ? b : m)); bin.cost += x.cost; bin.parts.push(x); });
+    // 找一個「搬過去或互換之後，兩組清單加起來變小」的動作來做，做到沒得改善
+    const improve = () => {
+      for (const P of bins) for (const Q of bins) {
+        if (P === Q) continue;
+        for (let i = 0; i < P.parts.length; i++) for (let j = -1; j < Q.parts.length; j++) {
+          const x = P.parts[i], y = Q.parts[j], d = x.cost - (y ? y.cost : 0);
+          if (Math.exp(P.cost - d) + Math.exp(Q.cost + d) >= (Math.exp(P.cost) + Math.exp(Q.cost)) * (1 - 1e-9)) continue;
+          if (y) { P.parts[i] = y; Q.parts[j] = x; } else { P.parts.splice(i, 1); Q.parts.push(x); }
+          P.cost -= d; Q.cost += d;
+          return true;
+        }
+      }
+      return false;
+    };
+    while (improve());
     bins.sort((a, b) => b.cost - a.cost);
+    bins.forEach((bin) => {
+      bin.parts.sort((a, b) => (a.sig < b.sig ? -1 : a.sig > b.sig ? 1 : 0)); // 一樣的形狀要排在一起，才認得出重複
+      bin.ids = bin.parts.flatMap((x) => x.ids);
+      bin.sig = bin.parts.flatMap((x) => x.ids.map(() => x.sig));
+    });
 
-    // 把一組形狀的所有放法列出來
+    // 解很多的盤面（兩種符號、形狀一多就有上百萬組解）不必全部列出來，每組隨機抽一部分就夠。
+    // 抽樣後預期的解太少（常見於三、四種符號）就不能抽，只能全部列；列不下就算不出來
+    const odds = bins.reduce((t, bin) => t + Math.min(bin.cost, Math.log(1.5e6)), 0) - N * Math.log(n); // 抽樣後預期幾組解（取 log）
+    const dense = odds > Math.log(1000), limit = dense ? 1.5e6 : 4e6; // 每組清單最多幾個
+    let sampled = false;
+
+    // 把一組形狀的放法列出來
     const build = ({ ids, sig }) => {
       let L = { size: 1, a0: new Int32Array(1), a1: new Int32Array(1), b0: new Int32Array(1), b1: new Int32Array(1), ch: new Uint8Array(0) };
       ids.forEach((s, t) => {
         const S = spots[s], dup = t > 0 && sig[t - 1] === sig[t];
-        let size = 0;
-        for (let e = 0; e < L.size; e++) size += S.length - (dup ? L.ch[e * t + t - 1] : 0);
-        if (size > 4e6) throw new Error("形狀太多，這一關超出能算的範圍");
+        let full = 0;
+        for (let e = 0; e < L.size; e++) full += S.length - (dup ? L.ch[e * t + t - 1] : 0);
+        if (full > limit && !dense) throw new Error("形狀太多，這一關超出能算的範圍");
+        const size = Math.min(full, limit), step = full / size; // 超過上限就平均地隨機抽
+        if (full > size) sampled = true;
         const M = { size, a0: new Int32Array(size), a1: new Int32Array(size), b0: new Int32Array(size), b1: new Int32Array(size), ch: new Uint8Array(size * (t + 1)) };
-        let o = 0;
+        const pick = (o) => (full > size ? (o + Math.random()) * step : o); // 第 o 個拿全部組合裡的第幾個
+        let o = 0, off = 0, at = pick(0);
         for (let e = 0; e < L.size; e++) {
-          for (let k = dup ? L.ch[e * t + t - 1] : 0; k < S.length; k++, o++) {
-            const { m0, m1 } = S[k];
+          const from = dup ? L.ch[e * t + t - 1] : 0, end = off + S.length - from;
+          for (; o < size && at < end; at = pick(++o)) {
+            const k = from + Math.floor(at - off), { m0, m1 } = S[k];
             M.a0[o] = addA(L.a0[e], L.b0[e], m0, 0); M.a1[o] = addA(L.a1[e], L.b1[e], m1, 0);
             M.b0[o] = addB(L.a0[e], L.b0[e], m0, 0); M.b1[o] = addB(L.a1[e], L.b1[e], m1, 0);
             for (let j = 0; j < t; j++) M.ch[o * (t + 1) + j] = L.ch[e * t + j];
             M.ch[o * (t + 1) + t] = k;
           }
+          off = end;
         }
         L = M;
       });
@@ -133,13 +165,15 @@
     };
     const lists = [build(bins[0]), build(bins[3]), build(bins[1]), build(bins[2])]; // A = 0+1，B = 2+3
 
-    // 用最常被蓋到的 k 格分桶，一次只處理一桶。桶數跟著盤面大小走，讓一桶約 25 萬組：
+    // 用最常被蓋到的 k 格分桶，一次只處理一桶。桶數跟著盤面大小走：
     // 桶太少的話一桶就上千萬組，每個執行緒要好幾 GB，整台電腦卡住
     const hits = new Array(N).fill(0);
     spots.forEach((S) => S.forEach((s) => s.c.forEach((c) => hits[c]++)));
     const sizeA = lists[0].size * lists[1].size;
+    // 一桶約 25 萬組；清單很大時放到跟清單一樣多（最多 100 萬），免得時間都花在翻桶子
+    const per = Math.min(1 << 20, Math.max(1 << 18, lists[0].size));
     const kMax = Math.min(N, Math.floor((22 * Math.LN2) / Math.log(n) + 1e-9)); // 桶數最多約 400 萬
-    const k = Math.max(0, Math.min(kMax, Math.round(Math.log(sizeA / 262144) / Math.log(n))));
+    const k = Math.max(0, Math.min(kMax, Math.round(Math.log(sizeA / per) / Math.log(n))));
     const cells = hits.map((h, i) => [h, i]).sort((a, b) => b[0] - a[0]).slice(0, k).map((x) => x[1]);
     const KM = (1 << k) - 1, keys = n ** k;
     // 分桶鍵（兩個位元平面 a、b）編成 0..keys-1；n=3 用三進位，陣列才不會白白放大
@@ -148,7 +182,8 @@
     const keyNo = (a, b) => (n === 3 ? tri[a] + 2 * tri[b] : a | (b << k));
     for (const L of lists) {
       const key = new Int32Array(L.size), start = new Int32Array(keys + 1), order = new Int32Array(L.size);
-      const used = [], ua = [], ub = [];
+      const most = Math.min(L.size, keys), used = new Int32Array(most), ua = new Int32Array(most), ub = new Int32Array(most);
+      let filled = 0;
       for (let e = 0; e < L.size; e++) {
         let a = 0, b = 0;
         cells.forEach((c, j) => {
@@ -157,12 +192,12 @@
           b |= (((w ? L.b1[e] : L.b0[e]) >>> bit) & 1) << j;
         });
         const q = (key[e] = keyNo(a, b));
-        if (!start[q + 1]++) { used.push(q); ua.push(a); ub.push(b); }
+        if (!start[q + 1]++) { used[filled] = q; ua[filled] = a; ub[filled] = b; filled++; }
       }
       for (let q = 0; q < keys; q++) start[q + 1] += start[q];
       const at = start.slice(0, keys);
       for (let e = 0; e < L.size; e++) order[at[key[e]]++] = e;
-      L.start = start; L.order = order; L.used = used; L.ua = ua; L.ub = ub;
+      L.start = start; L.order = order; L.used = used.subarray(0, filled); L.ua = ua.subarray(0, filled); L.ub = ub.subarray(0, filled);
     }
     // 分桶鍵的 (a, b) − (c, d)
     const subA = (a, b, c, d) => addA(a, b, negA(c, d), negB(c, d)) & KM;
@@ -254,6 +289,8 @@
       }
       yield (i + parts) / keys;
     }
+    // 全部組合都看過才能說無解；抽樣的沒抽到不算
+    if (sampled) throw new Error("這次沒抽到解法，重新整理頁面再試一次");
     return null;
   }
 
@@ -283,7 +320,11 @@ onmessage = (e) => {
   } catch (err) { postMessage({ error: err.message }); }
 };`;
     return new Promise((resolve, reject) => {
-      const parts = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
+      // 清單大的盤面，每個執行緒吃的記憶體比較多，少開幾個（全部加起來約 1.5 GB 以內）
+      const combos = p.shapes.reduce((t, s) => t + Math.log(Math.max(1, (p.W - Math.max(...s.map((q) => q[0]))) * (p.H - Math.max(...s.map((q) => q[1]))))), 0);
+      const most = combos - p.W * p.H * Math.log(p.n) > Math.log(1000) ? 1.5e6 : 4e6;
+      const mb = 100 + (Math.min(most, Math.exp(combos / 4)) * 4 * 90) / 1e6;
+      const parts = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1, Math.floor(1500 / mb)));
       const frac = new Array(parts).fill(0);
       let left = parts, fellBack = false;
       const fallback = () => { if (fellBack) return; fellBack = true; stopWorkers(); solveInPage(p, onProgress).then(resolve, reject); };
