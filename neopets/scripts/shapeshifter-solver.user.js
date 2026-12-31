@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Neopets 變形大師解題（Shapeshifter Solver）
 // @namespace    neopets-shapeshifter-solver
-// @version      1.1
+// @version      1.2
 // @description  Shapeshifter：自動算出每個形狀要放哪裡，標出下一步；可勾「自動連續破關」一路往上衝高分榜
 // @match        https://www.neopets.com/medieval/shapeshifter.phtml*
 // @match        https://www.neopets.com/medieval/process_shapeshifter.phtml*
@@ -14,6 +14,7 @@
 // 變形大師（Shapeshifter）解題器
 // - 進遊戲頁自動讀盤面、符號循環、目前形狀和後面所有形狀，算出整關的解法
 // - 1.1：改在背景執行緒計算（頁面不會卡），解法換成「四組中間相遇」，會顯示進度
+// - 1.2：大盤面不再卡住（分桶數跟著盤面大小走，不會把記憶體吃光）
 // - 盤面上用綠框標出「下一步」要放的位置，右下角面板列出全部步驟
 // - 按「下一步」放一個形狀；勾「自動連續破關」會自己一步一步放、過關後自動開下一關
 // - 可設「打到第幾關停」，輸了或算不出來會停下來
@@ -132,15 +133,22 @@
     };
     const lists = [build(bins[0]), build(bins[3]), build(bins[1]), build(bins[2])]; // A = 0+1，B = 2+3
 
-    // 用幾個最常被蓋到的格子分桶，一次只處理一桶，記憶體用很少
+    // 用最常被蓋到的 k 格分桶，一次只處理一桶。桶數跟著盤面大小走，讓一桶約 25 萬組：
+    // 桶太少的話一桶就上千萬組，每個執行緒要好幾 GB，整台電腦卡住
     const hits = new Array(N).fill(0);
     spots.forEach((S) => S.forEach((s) => s.c.forEach((c) => hits[c]++)));
     const sizeA = lists[0].size * lists[1].size;
-    const k = Math.max(0, Math.min(10, N, Math.round(Math.log(sizeA / 30000) / Math.log(n))));
+    const kMax = Math.min(N, Math.floor((22 * Math.LN2) / Math.log(n) + 1e-9)); // 桶數最多約 400 萬
+    const k = Math.max(0, Math.min(kMax, Math.round(Math.log(sizeA / 262144) / Math.log(n))));
     const cells = hits.map((h, i) => [h, i]).sort((a, b) => b[0] - a[0]).slice(0, k).map((x) => x[1]);
-    const KM = (1 << k) - 1, keys = 1 << (2 * k);
+    const KM = (1 << k) - 1, keys = n ** k;
+    // 分桶鍵（兩個位元平面 a、b）編成 0..keys-1；n=3 用三進位，陣列才不會白白放大
+    const tri = new Int32Array(n === 3 ? 1 << k : 0);
+    for (let m = 1; m < tri.length; m++) tri[m] = 3 * tri[m >> 1] + (m & 1);
+    const keyNo = (a, b) => (n === 3 ? tri[a] + 2 * tri[b] : a | (b << k));
     for (const L of lists) {
-      const key = new Int32Array(L.size);
+      const key = new Int32Array(L.size), start = new Int32Array(keys + 1), order = new Int32Array(L.size);
+      const used = [], ua = [], ub = [];
       for (let e = 0; e < L.size; e++) {
         let a = 0, b = 0;
         cells.forEach((c, j) => {
@@ -148,30 +156,27 @@
           a |= (((w ? L.a1[e] : L.a0[e]) >>> bit) & 1) << j;
           b |= (((w ? L.b1[e] : L.b0[e]) >>> bit) & 1) << j;
         });
-        key[e] = a | (b << k);
+        const q = (key[e] = keyNo(a, b));
+        if (!start[q + 1]++) { used.push(q); ua.push(a); ub.push(b); }
       }
-      const start = new Int32Array(keys + 1), order = new Int32Array(L.size);
-      for (let e = 0; e < L.size; e++) start[key[e] + 1]++;
-      const used = [];
-      for (let q = 0; q < keys; q++) { if (start[q + 1]) used.push(q); start[q + 1] += start[q]; }
+      for (let q = 0; q < keys; q++) start[q + 1] += start[q];
       const at = start.slice(0, keys);
       for (let e = 0; e < L.size; e++) order[at[key[e]]++] = e;
-      L.start = start; L.order = order; L.used = used;
+      L.start = start; L.order = order; L.used = used; L.ua = ua; L.ub = ub;
     }
-    const sub = (x, y) => { // 分桶鍵的 x − y
-      const a = x & KM, b = x >>> k, c = y & KM, d = y >>> k, nc = negA(c, d), nd = negB(c, d);
-      return (addA(a, b, nc, nd) & KM) | ((addB(a, b, nc, nd) & KM) << k);
-    };
+    // 分桶鍵的 (a, b) − (c, d)
+    const subA = (a, b, c, d) => addA(a, b, negA(c, d), negB(c, d)) & KM;
+    const subB = (a, b, c, d) => addB(a, b, negA(c, d), negB(c, d)) & KM;
 
-    // 目標（分成狀態字）與它的分桶鍵
+    // 目標（分成狀態字）與它在分桶格子上的樣子
     let g0 = 0, g1 = 0, h0 = 0, h1 = 0;
     def.forEach((v, i) => {
       const bitA = n === 3 ? v === 1 : (v & 1) === 1, bitB = n === 3 ? v === 2 : (v & 2) === 2;
       if (bitA) { if (i < 32) g0 |= 1 << i; else g1 |= 1 << (i - 32); }
       if (bitB) { if (i < 32) h0 |= 1 << i; else h1 |= 1 << (i - 32); }
     });
-    let goalKey = 0;
-    cells.forEach((c, j) => { const v = def[c]; if (n === 3 ? v === 1 : v & 1) goalKey |= 1 << j; if (n === 3 ? v === 2 : v & 2) goalKey |= 1 << (j + k); });
+    let goalA = 0, goalB = 0;
+    cells.forEach((c, j) => { const v = def[c]; if (n === 3 ? v === 1 : v & 1) goalA |= 1 << j; if (n === 3 ? v === 2 : v & 2) goalB |= 1 << j; });
 
     let cap = 0, mask = 0, stamp, t0, t1, t2, t3, ti, tj, gen = 0;
     const grow = (want) => {
@@ -183,17 +188,19 @@
       h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d);
       return (h ^ (h >>> 13)) & mask;
     };
-    const count = (X, Y, target) => { let c = 0; for (const q of X.used) { const r = sub(target, q); c += (X.start[q + 1] - X.start[q]) * (Y.start[r + 1] - Y.start[r]); } return c; };
+    // X 的第 u 個小桶，要配 Y 裡哪個小桶，兩者相加才是 (ta, tb)
+    const mate = (X, u, ta, tb) => keyNo(subA(ta, tb, X.ua[u], X.ub[u]), subB(ta, tb, X.ua[u], X.ub[u]));
+    const count = (X, Y, ta, tb) => { let c = 0; for (let u = 0; u < X.used.length; u++) { const q = X.used[u], r = mate(X, u, ta, tb); c += (X.start[q + 1] - X.start[q]) * (Y.start[r + 1] - Y.start[r]); } return c; };
     const [A, B, C, D] = lists;
 
     // 處理一桶：A、B 兩組相加存進表，再用 C、D 兩組反查
-    const bucket = (key) => {
-      const rest = sub(goalKey, key), na = count(A, B, key);
-      if (!na || !count(C, D, rest)) return null;
+    const bucket = (ta, tb) => {
+      const ra = subA(goalA, goalB, ta, tb), rb = subB(goalA, goalB, ta, tb), na = count(A, B, ta, tb);
+      if (!na || !count(C, D, ra, rb)) return null;
       if (na * 2 > cap) grow(na);
       gen++;
-      for (const q of A.used) {
-        const r = sub(key, q);
+      for (let u = 0; u < A.used.length; u++) {
+        const q = A.used[u], r = mate(A, u, ta, tb);
         for (let x = A.start[q]; x < A.start[q + 1]; x++) {
           const i = A.order[x], a0 = A.a0[i], a1 = A.a1[i], b0 = A.b0[i], b1 = A.b1[i];
           for (let y = B.start[r]; y < B.start[r + 1]; y++) {
@@ -205,8 +212,8 @@
           }
         }
       }
-      for (const q of C.used) {
-        const r = sub(rest, q);
+      for (let u = 0; u < C.used.length; u++) {
+        const q = C.used[u], r = mate(C, u, ra, rb);
         for (let x = C.start[q]; x < C.start[q + 1]; x++) {
           const i = C.order[x], a0 = C.a0[i], a1 = C.a1[i], b0 = C.b0[i], b1 = C.b1[i];
           for (let y = D.start[r]; y < D.start[r + 1]; y++) {
@@ -226,15 +233,14 @@
       return null;
     };
 
-    const patterns = Math.pow(n, k);
-    for (let idx = part; idx < patterns; idx += parts) {
-      let v = idx, key = 0;
+    for (let i = part; i < keys; i += parts) {
+      let v = i, ta = 0, tb = 0;
       for (let j = 0; j < k; j++, v = Math.floor(v / n)) {
         const d = v % n;
-        if (n === 3 ? d === 1 : d & 1) key |= 1 << j;
-        if (n === 3 ? d === 2 : d & 2) key |= 1 << (j + k);
+        if (n === 3 ? d === 1 : d & 1) ta |= 1 << j;
+        if (n === 3 ? d === 2 : d & 2) tb |= 1 << j;
       }
-      const found = bucket(key);
+      const found = bucket(ta, tb);
       if (found) {
         const moves = new Array(K), order = [bins[0], bins[3], bins[1], bins[2]];
         order.forEach((bin, g) => {
@@ -246,7 +252,7 @@
         if (end.some((val) => val !== goal)) throw new Error("解答檢查沒過");
         return moves;
       }
-      yield (idx + parts) / patterns;
+      yield (i + parts) / keys;
     }
     return null;
   }
@@ -393,7 +399,7 @@ onmessage = (e) => {
     const t0 = Date.now();
     let moves;
     try {
-      moves = cached() || await solve(p, (f) => { msg.textContent = `${info}，計算中 ${Math.floor(f * 100)}%（${Math.round((Date.now() - t0) / 1000)} 秒）…`; });
+      moves = cached() || await solve(p, (f) => { msg.textContent = `${info}，計算中 ${(f * 100).toFixed(1)}%（${Math.round((Date.now() - t0) / 1000)} 秒）…`; });
     } catch (e) {
       halt(`第 ${p.lv} 關算不出來：${e.message}`);
       return;
