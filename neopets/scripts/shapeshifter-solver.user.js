@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Neopets 變形大師解題（Shapeshifter Solver）
 // @namespace    neopets-shapeshifter-solver
-// @version      1.0
+// @version      1.1
 // @description  Shapeshifter：自動算出每個形狀要放哪裡，標出下一步；可勾「自動連續破關」一路往上衝高分榜
 // @match        https://www.neopets.com/medieval/shapeshifter.phtml*
 // @match        https://www.neopets.com/medieval/process_shapeshifter.phtml*
@@ -13,6 +13,7 @@
 //
 // 變形大師（Shapeshifter）解題器
 // - 進遊戲頁自動讀盤面、符號循環、目前形狀和後面所有形狀，算出整關的解法
+// - 1.1：改在背景執行緒計算（頁面不會卡），解法換成「四組中間相遇」，會顯示進度
 // - 盤面上用綠框標出「下一步」要放的位置，右下角面板列出全部步驟
 // - 按「下一步」放一個形狀；勾「自動連續破關」會自己一步一步放、過關後自動開下一關
 // - 可設「打到第幾關停」，輸了或算不出來會停下來
@@ -57,57 +58,245 @@
     return { lv, W, H, b, n: syms.length, goal, shapes };
   }
 
-  // ---------- 解題：深度優先＋剪枝（放的順序不影響結果，所以先放大的）----------
-  function solve(p, budgetMs = 120000) {
-    const { W, H, n, goal } = p, N = W * H;
-    const def = p.b.map((v) => (((goal - v) % n) + n) % n); // 每格還要被蓋幾次
-    const sh = p.shapes.map((pts, i) => {
-      const w = Math.max(...pts.map((a) => a[0])) + 1, h = Math.max(...pts.map((a) => a[1])) + 1;
-      const pos = [];
-      for (let y = 0; y + h <= H; y++) for (let x = 0; x + w <= W; x++) pos.push({ x, y, c: pts.map(([a, bb]) => (y + bb) * W + x + a) });
-      return { i, size: pts.length, sig: JSON.stringify(pts), pos };
-    });
-    const order = sh.slice().sort((a, b) => b.size - a.size || (a.sig < b.sig ? -1 : a.sig > b.sig ? 1 : 0));
-    const K = order.length;
-    // cap[k]：第 k 個以後總共能蓋幾格；reach[k][c]：第 k 個以後最多能蓋到格子 c 幾次
-    const cap = new Array(K + 1).fill(0), reach = [];
-    reach[K] = new Int16Array(N);
-    for (let k = K - 1; k >= 0; k--) {
-      cap[k] = cap[k + 1] + order[k].size;
-      const r = new Int16Array(reach[k + 1]), hit = new Uint8Array(N);
-      order[k].pos.forEach((P) => P.c.forEach((c) => (hit[c] = 1)));
-      for (let c = 0; c < N; c++) r[c] += hit[c];
-      reach[k] = r;
-    }
-    let tot = def.reduce((a, b) => a + b, 0);
-    const res = new Array(K);
-    const t0 = Date.now();
-    let nodes = 0, timeout = false;
-    const dfs = (k) => {
-      if (k === K) return tot === 0;
-      if (tot > cap[k] || (cap[k] - tot) % n) return false;
-      const R = reach[k];
-      for (let c = 0; c < N; c++) if (def[c] > R[c]) return false;
-      if ((++nodes & 4095) === 0 && Date.now() - t0 > budgetMs) { timeout = true; return false; }
-      const S = order[k];
-      const start = k > 0 && order[k - 1].sig === S.sig ? res[k - 1] : 0; // 一樣的形狀不重複排列
-      for (let pi = start; pi < S.pos.length; pi++) {
-        const C = S.pos[pi].c;
-        let d = 0;
-        for (const c of C) { d += def[c] > 0 ? -1 : n - 1; def[c] = (def[c] + n - 1) % n; }
-        tot += d; res[k] = pi;
-        if (dfs(k + 1)) return true;
-        for (const c of C) def[c] = (def[c] + 1) % n;
-        tot -= d;
-        if (timeout) return false;
+  // ---------- 解題核心：把剩下的形狀分成四組，兩兩組合後「中間相遇」 ----------
+  // 整個函式會丟進背景執行緒（Web Worker），所以不能引用外面的任何東西。
+  // 每次 next() 做一小段並回報進度（0~1）；做完回傳 moves，確定無解回傳 null。
+  // 把全部可能分成 parts 份，只算第 part 份（多個執行緒一起算）。
+  function* solvePart(p, part, parts) {
+    const { W, H, n, goal, shapes } = p, N = W * H, K = shapes.length;
+    if (N > 64) throw new Error("盤面超過 64 格，解不了");
+    const def = p.b.map((v) => (((goal - v) % n) + n) % n); // 每格還差幾次
+
+    // 狀態＝兩個位元平面 (a, b)，每面最多兩個 32 位元字。n=3：a 是「差 1」、b 是「差 2」；n=2、4：二進位低位、高位
+    const addA = (a, b, c, d) => (n === 3 ? (b | d) ^ ((a | d) ^ (b | c)) : a ^ c);
+    const addB = (a, b, c, d) => (n === 3 ? (a | c) ^ ((a | d) ^ (b | c)) : n === 4 ? b ^ d ^ (a & c) : 0);
+    const negA = (a, b) => (n === 3 ? b : a);
+    const negB = (a, b) => (n === 3 ? a : n === 4 ? a ^ b : 0);
+
+    // 每個形狀所有放得下的位置
+    const spots = shapes.map((pts) => {
+      const w = Math.max(...pts.map((q) => q[0])) + 1, h = Math.max(...pts.map((q) => q[1])) + 1, out = [];
+      for (let y = 0; y + h <= H; y++) for (let x = 0; x + w <= W; x++) {
+        const c = pts.map(([dx, dy]) => (y + dy) * W + x + dx);
+        let m0 = 0, m1 = 0;
+        for (const i of c) if (i < 32) m0 |= 1 << i; else m1 |= 1 << (i - 32);
+        out.push({ x, y, c, m0, m1 });
       }
-      return false;
+      return out;
+    });
+    if (spots.some((s) => !s.length)) return null;
+    const total = shapes.reduce((t, s) => t + s.length, 0), need = def.reduce((t, v) => t + v, 0);
+    if (total < need || (total - need) % n) return null;
+
+    // 分四組：一樣的形狀綁在一起（只排一次），四組的組合數盡量平均
+    const same = new Map();
+    shapes.forEach((pts, i) => {
+      const sig = pts.map(([x, y]) => x + "," + y).sort().join(";");
+      if (!same.has(sig)) same.set(sig, []);
+      same.get(sig).push(i);
+    });
+    const cost = (ids) => { let c = 0; const m = spots[ids[0]].length; for (let i = 1; i <= ids.length; i++) c += Math.log((m - 1 + i) / i); return c; };
+    const bins = [0, 1, 2, 3].map(() => ({ cost: 0, ids: [], sig: [] }));
+    // 同一種形狀太多個會讓單一組爆掉，超過四分之一就拆開
+    const quarter = [...same.values()].reduce((t, ids) => t + cost(ids), 0) / 4;
+    const split = (sig, ids) => (ids.length > 1 && cost(ids) > quarter
+      ? [...split(sig, ids.slice(0, ids.length >> 1)), ...split(sig, ids.slice(ids.length >> 1))] : [[sig, ids]]);
+    [...same.entries()].flatMap(([sig, ids]) => split(sig, ids)).sort((a, b) => cost(b[1]) - cost(a[1])).forEach(([sig, ids]) => {
+      const bin = bins.reduce((m, b) => (b.cost < m.cost ? b : m));
+      bin.cost += cost(ids); ids.forEach((i) => { bin.ids.push(i); bin.sig.push(sig); });
+    });
+    bins.sort((a, b) => b.cost - a.cost);
+
+    // 把一組形狀的所有放法列出來
+    const build = ({ ids, sig }) => {
+      let L = { size: 1, a0: new Int32Array(1), a1: new Int32Array(1), b0: new Int32Array(1), b1: new Int32Array(1), ch: new Uint8Array(0) };
+      ids.forEach((s, t) => {
+        const S = spots[s], dup = t > 0 && sig[t - 1] === sig[t];
+        let size = 0;
+        for (let e = 0; e < L.size; e++) size += S.length - (dup ? L.ch[e * t + t - 1] : 0);
+        if (size > 4e6) throw new Error("形狀太多，這一關超出能算的範圍");
+        const M = { size, a0: new Int32Array(size), a1: new Int32Array(size), b0: new Int32Array(size), b1: new Int32Array(size), ch: new Uint8Array(size * (t + 1)) };
+        let o = 0;
+        for (let e = 0; e < L.size; e++) {
+          for (let k = dup ? L.ch[e * t + t - 1] : 0; k < S.length; k++, o++) {
+            const { m0, m1 } = S[k];
+            M.a0[o] = addA(L.a0[e], L.b0[e], m0, 0); M.a1[o] = addA(L.a1[e], L.b1[e], m1, 0);
+            M.b0[o] = addB(L.a0[e], L.b0[e], m0, 0); M.b1[o] = addB(L.a1[e], L.b1[e], m1, 0);
+            for (let j = 0; j < t; j++) M.ch[o * (t + 1) + j] = L.ch[e * t + j];
+            M.ch[o * (t + 1) + t] = k;
+          }
+        }
+        L = M;
+      });
+      return L;
     };
-    const ok = dfs(0);
-    if (!ok) return { ok, timeout, ms: Date.now() - t0 };
-    const moves = new Array(K);
-    order.forEach((S, k) => { const P = S.pos[res[k]]; moves[S.i] = { x: P.x, y: P.y, c: P.c }; });
-    return { ok, moves, ms: Date.now() - t0 };
+    const lists = [build(bins[0]), build(bins[3]), build(bins[1]), build(bins[2])]; // A = 0+1，B = 2+3
+
+    // 用幾個最常被蓋到的格子分桶，一次只處理一桶，記憶體用很少
+    const hits = new Array(N).fill(0);
+    spots.forEach((S) => S.forEach((s) => s.c.forEach((c) => hits[c]++)));
+    const sizeA = lists[0].size * lists[1].size;
+    const k = Math.max(0, Math.min(10, N, Math.round(Math.log(sizeA / 30000) / Math.log(n))));
+    const cells = hits.map((h, i) => [h, i]).sort((a, b) => b[0] - a[0]).slice(0, k).map((x) => x[1]);
+    const KM = (1 << k) - 1, keys = 1 << (2 * k);
+    for (const L of lists) {
+      const key = new Int32Array(L.size);
+      for (let e = 0; e < L.size; e++) {
+        let a = 0, b = 0;
+        cells.forEach((c, j) => {
+          const w = c < 32 ? 0 : 1, bit = c & 31;
+          a |= (((w ? L.a1[e] : L.a0[e]) >>> bit) & 1) << j;
+          b |= (((w ? L.b1[e] : L.b0[e]) >>> bit) & 1) << j;
+        });
+        key[e] = a | (b << k);
+      }
+      const start = new Int32Array(keys + 1), order = new Int32Array(L.size);
+      for (let e = 0; e < L.size; e++) start[key[e] + 1]++;
+      const used = [];
+      for (let q = 0; q < keys; q++) { if (start[q + 1]) used.push(q); start[q + 1] += start[q]; }
+      const at = start.slice(0, keys);
+      for (let e = 0; e < L.size; e++) order[at[key[e]]++] = e;
+      L.start = start; L.order = order; L.used = used;
+    }
+    const sub = (x, y) => { // 分桶鍵的 x − y
+      const a = x & KM, b = x >>> k, c = y & KM, d = y >>> k, nc = negA(c, d), nd = negB(c, d);
+      return (addA(a, b, nc, nd) & KM) | ((addB(a, b, nc, nd) & KM) << k);
+    };
+
+    // 目標（分成狀態字）與它的分桶鍵
+    let g0 = 0, g1 = 0, h0 = 0, h1 = 0;
+    def.forEach((v, i) => {
+      const bitA = n === 3 ? v === 1 : (v & 1) === 1, bitB = n === 3 ? v === 2 : (v & 2) === 2;
+      if (bitA) { if (i < 32) g0 |= 1 << i; else g1 |= 1 << (i - 32); }
+      if (bitB) { if (i < 32) h0 |= 1 << i; else h1 |= 1 << (i - 32); }
+    });
+    let goalKey = 0;
+    cells.forEach((c, j) => { const v = def[c]; if (n === 3 ? v === 1 : v & 1) goalKey |= 1 << j; if (n === 3 ? v === 2 : v & 2) goalKey |= 1 << (j + k); });
+
+    let cap = 0, mask = 0, stamp, t0, t1, t2, t3, ti, tj, gen = 0;
+    const grow = (want) => {
+      cap = 1024; while (cap < want * 2) cap *= 2; mask = cap - 1;
+      stamp = new Int32Array(cap); t0 = new Int32Array(cap); t1 = new Int32Array(cap); t2 = new Int32Array(cap); t3 = new Int32Array(cap); ti = new Int32Array(cap); tj = new Int32Array(cap);
+    };
+    const hash = (a, b, c, d) => {
+      let h = Math.imul(a ^ Math.imul(b, 0x9e3779b1), 0x85ebca6b) ^ Math.imul(c ^ Math.imul(d, 0xc2b2ae35), 0x27d4eb2f);
+      h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d);
+      return (h ^ (h >>> 13)) & mask;
+    };
+    const count = (X, Y, target) => { let c = 0; for (const q of X.used) { const r = sub(target, q); c += (X.start[q + 1] - X.start[q]) * (Y.start[r + 1] - Y.start[r]); } return c; };
+    const [A, B, C, D] = lists;
+
+    // 處理一桶：A、B 兩組相加存進表，再用 C、D 兩組反查
+    const bucket = (key) => {
+      const rest = sub(goalKey, key), na = count(A, B, key);
+      if (!na || !count(C, D, rest)) return null;
+      if (na * 2 > cap) grow(na);
+      gen++;
+      for (const q of A.used) {
+        const r = sub(key, q);
+        for (let x = A.start[q]; x < A.start[q + 1]; x++) {
+          const i = A.order[x], a0 = A.a0[i], a1 = A.a1[i], b0 = A.b0[i], b1 = A.b1[i];
+          for (let y = B.start[r]; y < B.start[r + 1]; y++) {
+            const j = B.order[y], c0 = B.a0[j], c1 = B.a1[j], d0 = B.b0[j], d1 = B.b1[j];
+            const s0 = addA(a0, b0, c0, d0), s1 = addA(a1, b1, c1, d1), s2 = addB(a0, b0, c0, d0), s3 = addB(a1, b1, c1, d1);
+            let h = hash(s0, s1, s2, s3);
+            while (stamp[h] === gen && (t0[h] !== s0 || t1[h] !== s1 || t2[h] !== s2 || t3[h] !== s3)) h = (h + 1) & mask;
+            if (stamp[h] !== gen) { stamp[h] = gen; t0[h] = s0; t1[h] = s1; t2[h] = s2; t3[h] = s3; ti[h] = i; tj[h] = j; }
+          }
+        }
+      }
+      for (const q of C.used) {
+        const r = sub(rest, q);
+        for (let x = C.start[q]; x < C.start[q + 1]; x++) {
+          const i = C.order[x], a0 = C.a0[i], a1 = C.a1[i], b0 = C.b0[i], b1 = C.b1[i];
+          for (let y = D.start[r]; y < D.start[r + 1]; y++) {
+            const j = D.order[y], c0 = D.a0[j], c1 = D.a1[j], d0 = D.b0[j], d1 = D.b1[j];
+            const s0 = addA(a0, b0, c0, d0), s1 = addA(a1, b1, c1, d1), s2 = addB(a0, b0, c0, d0), s3 = addB(a1, b1, c1, d1);
+            // 需要 A+B = 目標 − (C+D)
+            const u0 = negA(s0, s2), u2 = negB(s0, s2), u1 = negA(s1, s3), u3 = negB(s1, s3);
+            const v0 = addA(g0, h0, u0, u2), v1 = addA(g1, h1, u1, u3), v2 = addB(g0, h0, u0, u2), v3 = addB(g1, h1, u1, u3);
+            let h = hash(v0, v1, v2, v3);
+            while (stamp[h] === gen) {
+              if (t0[h] === v0 && t1[h] === v1 && t2[h] === v2 && t3[h] === v3) return [ti[h], tj[h], i, j];
+              h = (h + 1) & mask;
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    const patterns = Math.pow(n, k);
+    for (let idx = part; idx < patterns; idx += parts) {
+      let v = idx, key = 0;
+      for (let j = 0; j < k; j++, v = Math.floor(v / n)) {
+        const d = v % n;
+        if (n === 3 ? d === 1 : d & 1) key |= 1 << j;
+        if (n === 3 ? d === 2 : d & 2) key |= 1 << (j + k);
+      }
+      const found = bucket(key);
+      if (found) {
+        const moves = new Array(K), order = [bins[0], bins[3], bins[1], bins[2]];
+        order.forEach((bin, g) => {
+          const L = lists[g], w = bin.ids.length;
+          bin.ids.forEach((s, t) => { const q = spots[s][L.ch[found[g] * w + t]]; moves[s] = { x: q.x, y: q.y, c: q.c }; });
+        });
+        const end = p.b.slice();
+        moves.forEach((m) => m.c.forEach((c) => (end[c] = (end[c] + 1) % n)));
+        if (end.some((val) => val !== goal)) throw new Error("解答檢查沒過");
+        return moves;
+      }
+      yield (idx + parts) / patterns;
+    }
+    return null;
+  }
+
+  // 丟給幾個背景執行緒分頭算，頁面不會卡；網站不讓開背景執行緒時，改成分小段在頁面上算
+  let workers = [], cancelled = false;
+  const stopWorkers = () => { workers.forEach((w) => w.terminate()); workers = []; };
+  async function solveInPage(p, onProgress) {
+    const g = solvePart(p, 0, 1);
+    while (!cancelled) {
+      const until = Date.now() + 50;
+      let s;
+      do { s = g.next(); } while (!s.done && Date.now() < until);
+      if (s.done) return s.value;
+      onProgress(s.value);
+      await sleep(0);
+    }
+    return new Promise(() => {}); // 面板已關掉，不用回應
+  }
+  function solve(p, onProgress) {
+    const code = `const solvePart = ${solvePart};
+onmessage = (e) => {
+  try {
+    const g = solvePart(...e.data);
+    let s, last = 0;
+    while (!(s = g.next()).done) if (Date.now() - last > 250) { last = Date.now(); postMessage({ frac: s.value }); }
+    postMessage({ done: true, moves: s.value });
+  } catch (err) { postMessage({ error: err.message }); }
+};`;
+    return new Promise((resolve, reject) => {
+      const parts = Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 4) - 1));
+      const frac = new Array(parts).fill(0);
+      let left = parts, fellBack = false;
+      const fallback = () => { if (fellBack) return; fellBack = true; stopWorkers(); solveInPage(p, onProgress).then(resolve, reject); };
+      try {
+        const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+        for (let i = 0; i < parts; i++) {
+          const w = new Worker(url);
+          workers.push(w);
+          w.onerror = (e) => { e.preventDefault(); fallback(); };
+          w.onmessage = ({ data }) => {
+            if (data.error) { stopWorkers(); reject(new Error(data.error)); }
+            else if (!data.done) { frac[i] = data.frac; onProgress(Math.min(...frac)); }
+            else if (data.moves) { stopWorkers(); resolve(data.moves); }
+            else { frac[i] = 1; if (--left === 0) { stopWorkers(); resolve(null); } }
+          };
+          w.postMessage([p, i, parts]);
+        }
+      } catch { fallback(); }
+    });
   }
 
   // ---------- 面板 ----------
@@ -142,7 +331,7 @@
   const $ = (s) => box.querySelector(s);
   const msg = $(".msg"), list = $("ol"), auto = $(".auto"), stop = $(".stop"), dly = $(".dly"), nextBtn = $(".next");
   auto.checked = cfg.auto; stop.value = cfg.stopAt; dly.value = cfg.delay;
-  $("h4 button").onclick = () => { cfg.auto = false; save(); box.remove(); };
+  $("h4 button").onclick = () => { cfg.auto = false; save(); cancelled = true; stopWorkers(); box.remove(); };
   auto.onchange = () => { cfg.auto = auto.checked; save(); if (cfg.auto) tick(); };
   stop.onchange = () => { cfg.stopAt = Math.max(1, +stop.value || 999); save(); };
   dly.onchange = () => { cfg.delay = Math.max(300, +dly.value || 900); save(); };
@@ -182,31 +371,36 @@
     return;
   }
 
-  msg.textContent = `第 ${p.lv} 關，${p.W}×${p.H}，${p.n} 種符號，剩 ${p.shapes.length} 個形狀，計算中…`;
+  const info = `第 ${p.lv} 關，${p.W}×${p.H}，${p.n} 種符號，剩 ${p.shapes.length} 個形狀`;
+  msg.textContent = `${info}，計算中…`;
   // 解法暫存：放完一步後，下一頁直接用剩下的步驟，不用重算
   const CK = "ss-solver-plan";
   const keyOf = (b, shapes) => JSON.stringify([b, shapes]);
   function cached() {
     try {
       const c = JSON.parse(sessionStorage.getItem(CK) || "null");
-      if (c && c.key === keyOf(p.b, p.shapes)) return { ok: true, moves: c.moves, ms: 0 };
+      if (c && c.key === keyOf(p.b, p.shapes)) return c.moves;
     } catch {}
     return null;
   }
-  function remember(r) {
+  function remember(moves) {
     const b = p.b.slice();
-    r.moves[0].c.forEach((c) => { b[c] = (b[c] + 1) % p.n; });
-    try { sessionStorage.setItem(CK, JSON.stringify({ key: keyOf(b, p.shapes.slice(1)), moves: r.moves.slice(1) })); } catch {}
+    moves[0].c.forEach((c) => { b[c] = (b[c] + 1) % p.n; });
+    try { sessionStorage.setItem(CK, JSON.stringify({ key: keyOf(b, p.shapes.slice(1)), moves: moves.slice(1) })); } catch {}
   }
 
-  setTimeout(() => {
-    const r = cached() || solve(p);
-    if (r.ok) remember(r);
-    if (!r.ok) {
-      halt(r.timeout ? `第 ${p.lv} 關算太久（${Math.round(r.ms / 1000)} 秒）沒算完，先停。` : `第 ${p.lv} 關無解（可能之前放錯一步），要重新開始。`);
+  setTimeout(async () => {
+    const t0 = Date.now();
+    let moves;
+    try {
+      moves = cached() || await solve(p, (f) => { msg.textContent = `${info}，計算中 ${Math.floor(f * 100)}%（${Math.round((Date.now() - t0) / 1000)} 秒）…`; });
+    } catch (e) {
+      halt(`第 ${p.lv} 關算不出來：${e.message}`);
       return;
     }
-    const m = r.moves[0];
+    if (!moves) { halt(`第 ${p.lv} 關無解（可能之前放錯一步），要重新開始。`); return; }
+    remember(moves);
+    const m = moves[0];
     const anchor = [...document.querySelectorAll('a[href*="process_shapeshifter"]')]
       .find((a) => new RegExp(`posx=${m.x}&(amp;)?posy=${m.y}$`).test(a.getAttribute("href") || ""));
     // 標出下一步蓋到的格子
@@ -214,8 +408,8 @@
     document.querySelectorAll('img[name^="i"]').forEach((im) => { const mm = im.name.match(/^i(\d+)_(\d+)$/); if (mm) imgs[+mm[2] * p.W + +mm[1]] = im; });
     m.c.forEach((c) => imgs[c] && imgs[c].classList.add("sss-hit"));
     if (imgs[m.y * p.W + m.x]) imgs[m.y * p.W + m.x].classList.add("sss-anchor");
-    msg.textContent = `第 ${p.lv} 關有解（${r.ms} ms）。綠框＝下一步，紅框是形狀左上角。`;
-    list.innerHTML = r.moves.map((mv, i) => `<li class="${i ? "" : "now"}">第 ${mv.x + 1} 欄、第 ${mv.y + 1} 列</li>`).join("");
+    msg.textContent = `第 ${p.lv} 關有解（${Date.now() - t0} ms）。綠框＝下一步，紅框是形狀左上角。`;
+    list.innerHTML = moves.map((mv, i) => `<li class="${i ? "" : "now"}">第 ${mv.x + 1} 欄、第 ${mv.y + 1} 列</li>`).join("");
     next = anchor || null;
     if (!next) { halt("找不到下一步的連結，請手動放。"); return; }
     nextBtn.onclick = () => next.click();
