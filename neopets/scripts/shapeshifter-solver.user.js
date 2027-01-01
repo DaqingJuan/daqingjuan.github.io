@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Neopets 變形大師解題（Shapeshifter Solver）
 // @namespace    neopets-shapeshifter-solver
-// @version      1.3
+// @version      1.4
 // @description  Shapeshifter：自動算出每個形狀要放哪裡，標出下一步；可勾「自動連續破關」一路往上衝高分榜
 // @match        https://www.neopets.com/medieval/shapeshifter.phtml*
 // @match        https://www.neopets.com/medieval/process_shapeshifter.phtml*
@@ -16,6 +16,7 @@
 // - 1.1：改在背景執行緒計算（頁面不會卡），解法換成「四組中間相遇」，會顯示進度
 // - 1.2：大盤面不再卡住（分桶數跟著盤面大小走，不會把記憶體吃光）
 // - 1.3：形狀多的關卡（第 43 關）解得出來：四組分得更平均，解很多的盤面改用抽樣
+// - 1.4：三、四種符號改用逐格搜尋（WebAssembly），第 46 關不用再算上一整天
 // - 盤面上用綠框標出「下一步」要放的位置，右下角面板列出全部步驟
 // - 按「下一步」放一個形狀；勾「自動連續破關」會自己一步一步放、過關後自動開下一關
 // - 可設「打到第幾關停」，輸了或算不出來會停下來
@@ -66,6 +67,7 @@
   // 把全部可能分成 parts 份，只算第 part 份（多個執行緒一起算）。
   function* solvePart(p, part, parts) {
     const { W, H, n, goal, shapes } = p, N = W * H, K = shapes.length;
+    if (n === 3 || n === 4) return yield* solveCells(p, part, parts); // 三、四種符號解很少，改用逐格搜尋
     if (N > 64) throw new Error("盤面超過 64 格，解不了");
     const def = p.b.map((v) => (((goal - v) % n) + n) % n); // 每格還差幾次
 
@@ -294,6 +296,180 @@
     return null;
   }
 
+  // ---------- 三、四種符號：逐格搜尋 ----------
+  // 照順序處理每一格：決定哪些還沒用的形狀「從這一格開始放」，讓這一格剛好變成目標。
+  // 可以多翻的次數有限，走錯很快就被剪掉；這類盤面比四組中間相遇快非常多。搜尋本體組成 WebAssembly 來跑。
+  // 介面跟 solvePart 一樣，也是整個丟進背景執行緒，不能引用外面的東西。
+  function* solveCells(p, part, parts) {
+    const { W, H, n, goal, shapes } = p, N = W * H, K = shapes.length;
+    if (N > 64 || K > 32) throw new Error("盤面超過 64 格或形狀超過 32 個，解不了");
+    const def = p.b.map((v) => (((goal - v) % n) + n) % n);
+
+    // 組出搜尋函式 go(i, from, a, b, slack, used)：i 現在的格子、from 這一格還能選的形狀、
+    // a/b 每格還差幾次（二進位低位/高位）、slack 還能多翻幾輪、used 用過的形狀
+    const buildSearch = (ALL, dupMask) => {
+      const u = (v) => { const o = []; do { const b = v & 127; v >>>= 7; o.push(v ? b | 128 : b); } while (v); return o; };
+      const s = (v) => { const o = []; for (;;) { const b = v & 127; v >>= 7; if ((v === 0 && !(b & 64)) || (v === -1 && b & 64)) { o.push(b); return o; } o.push(b | 128); } };
+      const I32 = 0x7f, I64 = 0x7e, VOID = 0x40, END = 0x0b;
+      const get = (x) => [0x20, ...u(x)], set = (x) => [0x21, ...u(x)], tee = (x) => [0x22, ...u(x)];
+      const c32 = (v) => [0x41, ...s(v | 0)], c64 = (v) => [0x42, ...s(v)];
+      const load32 = (off) => [0x28, 2, ...u(off)], load64 = [0x29, 3, 0], store32 = (off) => [0x36, 2, ...u(off)];
+      const ADD = 0x6a, SUB = 0x6b, AND = 0x71, OR = 0x72, XOR = 0x73, SHL = 0x74, CTZ = 0x68, EQ = 0x46, EQZ = 0x45, GES = 0x4e;
+      const AND64 = 0x83, OR64 = 0x84, XOR64 = 0x85, SHRU64 = 0x88, POP64 = 0x7b, WRAP = 0xa7, EXT = 0xad;
+      const IF = [0x04, VOID], ELSE = 0x05, LOOP = [0x03, VOID], AGAIN = [0x0d, 0], RET = 0x0f, SELF = [0x10, 0];
+      const not64 = [...c64(-1), XOR64], not32 = [...c32(-1), XOR];
+      // 參數 0~5：i from a b slack used；區域變數：6 avail、7 bit、8 s、9 rest、10 m、11 z、12 done、13 base
+      const need = [...get(2), ...get(3), OR64];
+      const next = n === 3
+        ? [...get(3), ...get(10), AND64, ...get(2), ...get(10), ...not64, AND64, OR64, ...get(11), ...get(3), ...get(10), ...not64, AND64, OR64]
+        : [...get(2), ...get(10), XOR64, ...get(3), ...get(10), ...get(2), ...not64, AND64, XOR64];
+      const body = [
+        // 這一格到目標了、也沒有「再不放就沒地方放」的形狀 → 往下一格
+        ...need, ...get(0), EXT, SHRU64, WRAP, ...c32(1), AND, EQZ, ...IF,
+        ...get(0), ...c32(2), SHL, ...load32(16640), ...get(5), ...not32, AND, EQZ, ...IF,
+        ...get(0), ...c32(1), ADD, ...c32(N), EQ, ...IF,
+        ...get(5), ...c32(ALL), EQ, ...IF, ...c32(1), RET, END,
+        ELSE,
+        ...get(0), ...c32(1), ADD, ...c32(-1), ...get(2), ...get(3), ...get(4), ...get(5), ...SELF, ...IF, ...c32(1), RET, END,
+        END, END, END,
+        // avail：能從這一格起放、沒用過、輪得到的形狀（一樣的形狀要照順序用）
+        ...get(0), ...c32(2), SHL, ...load32(16384), ...get(5), ...not32, AND, ...get(1), AND,
+        ...get(5), ...not32, ...c32(1), SHL, ...c32(dupMask), AND, ...not32, AND, ...tee(6),
+        EQZ, ...IF, ...c32(0), RET, END,
+        ...need, ...not64, ...set(12),
+        ...get(0), ...c32(8), SHL, ...set(13),
+        ...LOOP,
+        ...get(6), ...c32(0), ...get(6), SUB, AND, ...set(7),
+        ...get(6), CTZ, ...set(8),
+        ...get(6), ...get(7), XOR, ...set(6),
+        ...get(13), ...get(8), ...c32(3), SHL, ADD, ...load64, ...tee(10),
+        ...get(12), AND64, ...tee(11),
+        POP64, WRAP, ...not32, ...c32(1), ADD, ...get(4), ADD, ...tee(9),
+        ...c32(0), GES, ...IF,
+        ...get(0), ...c32(-2), ...get(8), SHL, ...next, ...get(9), ...get(5), ...get(7), OR, ...SELF, ...IF,
+        ...get(8), ...c32(2), SHL, ...get(0), ...store32(16896), ...c32(1), RET,
+        END, END,
+        ...get(6), ...AGAIN,
+        END,
+        ...c32(0), END,
+      ];
+      const vec = (items) => [...u(items.length), ...items.flat()];
+      const name = (t) => [...u(t.length), ...[...t].map((c) => c.charCodeAt(0))];
+      const section = (id, bytes) => [id, ...u(bytes.length), ...bytes];
+      const code = [...vec([[4, I32], [3, I64], [1, I32]]), ...body];
+      return new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        ...section(1, vec([[0x60, ...vec([[I32], [I32], [I64], [I64], [I32], [I32]]), ...vec([[I32]])]])),
+        ...section(2, vec([[...name("e"), ...name("m"), 2, 0, 1]])),
+        ...section(3, vec([[0]])),
+        ...section(7, vec([[...name("go"), 0, 0]])),
+        ...section(10, vec([[...u(code.length), ...code]])),
+      ]);
+    };
+
+    // 大的形狀排前面，一樣的形狀排在一起
+    const sig = (s) => s.map(([x, y]) => y * 100 + x).sort((a, b) => a - b).join(",");
+    const order = shapes.map((_, i) => i).sort((a, b) => shapes[b].length - shapes[a].length || sig(shapes[a]).localeCompare(sig(shapes[b])));
+    const ALL = (K === 32 ? -1 : (1 << K) - 1) | 0; // 31 個形狀時 (1 << K) - 1 會超出 32 位元整數
+    let dupMask = 0;
+    order.forEach((i, s) => { if (s && sig(shapes[order[s - 1]]) === sig(shapes[i])) dupMask |= 1 << s; });
+
+    // 每個形狀只記在它「最先蓋到的那一格」
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const M = new BigUint64Array(memory.buffer, 0, 2048), canAnchor = new Int32Array(memory.buffer, 16384, 64);
+    const mustUsed = new Int32Array(memory.buffer, 16640, 64), path = new Int32Array(memory.buffer, 16896, 32);
+    const at = {}, last = order.map(() => -1);
+    order.forEach((i, s) => {
+      const pts = shapes[i], w = Math.max(...pts.map((q) => q[0])) + 1, h = Math.max(...pts.map((q) => q[1])) + 1;
+      for (let y = 0; y + h <= H; y++) for (let x = 0; x + w <= W; x++) {
+        const c = pts.map(([dx, dy]) => (y + dy) * W + x + dx), a = Math.min(...c);
+        M[a * 32 + s] = c.reduce((m, v) => m | (1n << BigInt(v)), 0n);
+        canAnchor[a] |= 1 << s;
+        at[a * 32 + s] = { x, y, c };
+        last[s] = Math.max(last[s], a);
+      }
+    });
+    if (last.includes(-1)) return null;
+    for (let i = 0; i < N; i++) last.forEach((a, s) => { if (a <= i) mustUsed[i] |= 1 << s; });
+    const total = shapes.reduce((t, s) => t + s.length, 0), need = def.reduce((t, v) => t + v, 0);
+    if (total < need || (total - need) % n) return null;
+
+    const finish = (picks) => {
+      const moves = new Array(K);
+      picks.forEach(([s, i]) => { const q = at[i * 32 + s]; moves[order[s]] = { x: q.x, y: q.y, c: q.c }; });
+      const end = p.b.slice();
+      moves.forEach((m) => m.c.forEach((c) => (end[c] = (end[c] + 1) % n)));
+      if (end.some((v) => v !== goal)) throw new Error("解答檢查沒過");
+      return moves;
+    };
+
+    // 先把搜尋樹的前幾層展開成幾千份工作，各個執行緒分著做
+    let a0 = 0n, b0 = 0n;
+    def.forEach((v, i) => { if (v & 1) a0 |= 1n << BigInt(i); if (v & 2) b0 |= 1n << BigInt(i); });
+    const popcount = (v) => { let c = 0; for (; v; v &= v - 1n) c++; return c; };
+    let tasks = [[0, -1, a0, b0, (total - need) / n, 0, []]];
+    while (tasks.length && tasks.length < 4000) {
+      const more = [];
+      for (const [i, from, a, b, slack, used, picks] of tasks) {
+        if (!(((a | b) >> BigInt(i)) & 1n) && !(mustUsed[i] & ~used)) {
+          if (i + 1 < N) more.push([i + 1, -1, a, b, slack, used, picks]);
+          else if (used === ALL) return finish(picks);
+        }
+        for (let avail = canAnchor[i] & ~used & from & ~((~used << 1) & dupMask); avail; avail &= avail - 1) {
+          const s = 31 - Math.clz32(avail & -avail), m = M[i * 32 + s], z = m & ~(a | b), rest = slack - popcount(z);
+          if (rest < 0) continue;
+          more.push([i, -2 << s, n === 3 ? (b & m) | (a & ~m) : a ^ m, n === 3 ? z | (b & ~m) : b ^ (m & ~a), rest, used | (1 << s), [...picks, [s, i]]]);
+        }
+      }
+      tasks = more;
+    }
+
+    // 網頁不准編譯 WebAssembly（CSP）時，改用同一套邏輯的一般 JavaScript，慢一些但一樣解得出來
+    const plainSearch = () => {
+      const word = (v, k) => Number(BigInt.asIntN(32, v >> k));
+      const lo = new Int32Array(M.length), hi = new Int32Array(M.length);
+      M.forEach((v, k) => { lo[k] = word(v, 0n); hi[k] = word(v, 32n); });
+      const bits = (v) => {
+        v -= (v >>> 1) & 0x55555555;
+        v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+        return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+      };
+      const rec = (i, from, a0, a1, b0, b1, slack, used) => {
+        if (!((i < 32 ? a0 | b0 : a1 | b1) & (1 << (i & 31))) && !(mustUsed[i] & ~used)) {
+          if (i + 1 === N) { if (used === ALL) return true; }
+          else if (rec(i + 1, -1, a0, a1, b0, b1, slack, used)) return true;
+        }
+        let avail = canAnchor[i] & ~used & from & ~((~used << 1) & dupMask);
+        const d0 = ~(a0 | b0), d1 = ~(a1 | b1);
+        while (avail) {
+          const bit = avail & -avail, s = 31 - Math.clz32(bit), m0 = lo[i * 32 + s], m1 = hi[i * 32 + s], z0 = m0 & d0, z1 = m1 & d1;
+          avail ^= bit;
+          const rest = slack - bits(z0) - bits(z1);
+          if (rest < 0) continue;
+          if (n === 3
+            ? rec(i, -2 << s, (b0 & m0) | (a0 & ~m0), (b1 & m1) | (a1 & ~m1), z0 | (b0 & ~m0), z1 | (b1 & ~m1), rest, used | bit)
+            : rec(i, -2 << s, a0 ^ m0, a1 ^ m1, b0 ^ (m0 & ~a0), b1 ^ (m1 & ~a1), rest, used | bit)) { path[s] = i; return true; }
+        }
+        return false;
+      };
+      return (i, from, a, b, slack, used) => rec(i, from, word(a, 0n), word(a, 32n), word(b, 0n), word(b, 32n), slack, used);
+    };
+
+    let go;
+    try { go = new WebAssembly.Instance(new WebAssembly.Module(buildSearch(ALL, dupMask)), { e: { m: memory } }).exports.go; }
+    catch { go = plainSearch(); }
+    for (let t = part; t < tasks.length; t += parts) {
+      const [i, from, a, b, slack, used, picks] = tasks[t];
+      path.fill(-1);
+      if (go(i, from, a, b, slack, used)) {
+        path.forEach((cell, s) => { if (cell >= 0) picks.push([s, cell]); });
+        return finish(picks);
+      }
+      yield (t + parts) / tasks.length;
+    }
+    return null;
+  }
+
   // 丟給幾個背景執行緒分頭算，頁面不會卡；網站不讓開背景執行緒時，改成分小段在頁面上算
   let workers = [], cancelled = false;
   const stopWorkers = () => { workers.forEach((w) => w.terminate()); workers = []; };
@@ -310,7 +486,8 @@
     return new Promise(() => {}); // 面板已關掉，不用回應
   }
   function solve(p, onProgress) {
-    const code = `const solvePart = ${solvePart};
+    const code = `const solveCells = ${solveCells};
+const solvePart = ${solvePart};
 onmessage = (e) => {
   try {
     const g = solvePart(...e.data);
@@ -324,7 +501,7 @@ onmessage = (e) => {
       const combos = p.shapes.reduce((t, s) => t + Math.log(Math.max(1, (p.W - Math.max(...s.map((q) => q[0]))) * (p.H - Math.max(...s.map((q) => q[1]))))), 0);
       const most = combos - p.W * p.H * Math.log(p.n) > Math.log(1000) ? 1.5e6 : 4e6;
       const mb = 100 + (Math.min(most, Math.exp(combos / 4)) * 4 * 90) / 1e6;
-      const parts = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1, Math.floor(1500 / mb)));
+      const parts = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1, p.n > 2 ? 6 : Math.floor(1500 / mb))); // 逐格搜尋幾乎不吃記憶體
       const frac = new Array(parts).fill(0);
       let left = parts, fellBack = false;
       const fallback = () => { if (fellBack) return; fellBack = true; stopWorkers(); solveInPage(p, onProgress).then(resolve, reject); };
